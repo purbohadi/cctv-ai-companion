@@ -1,0 +1,19 @@
+# go2rtc configuration — ready-to-use GitHub project (https://github.com/AlexxIT/go2rtc)
+api:
+  listen: ":1984"
+  origin: "*"
+
+rtsp:
+  listen: ":8555"
+
+streams:
+  # Primary V380 Pro stream via PyanSofyan/V380Decoder running on Mac (:8554)
+  v380_companion:
+    - rtsp://host.docker.internal:8554/live
+    # Fallback direct RTSP if ceshi.ini unlocked port 554 on your V380 Pro:
+    # - rtsp://admin:YOUR_PASSWORD@192.168.1.100:554/live/ch00_0
+
+  # Optional iCSee / Xiongmai DVRIP stream with two-way audio backchannel
+  icsee_companion:
+    - dvrip://admin:@192.168.1.100:34567
+    - dvrip://admin:@192.168.1.100:34567?backchannel=1
