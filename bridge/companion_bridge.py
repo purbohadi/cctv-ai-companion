@@ -1,16 +1,16 @@
 """
-CamBuddy Local Mac Companion Bridge
-Bridges the Better Auth Next.js Dashboard with your physical V380 Pro / iCSee CCTV camera on LAN:
-  - /health                        -> Bridge + camera status
-  - /probe?ip=...                  -> Safe LAN port probe (22, 23, 554, 8899, 8800, 9800, 34567)
-  - /snapshot                      -> Grabs live JPEG frame from V380Decoder, go2rtc, or RTSP
-  - /ptz/{direction}               -> Controls pan/tilt via V380Decoder REST API or DVRIP OPPTZControl
-  - /avatar                        -> Updates active companion avatar config
-  - /speak                         -> Synthesizes TTS speech and plays to camera or Mac speaker
-  - /firmware/backups              -> Lists verified stock firmware backups in bridge/backups/
-  - /firmware/backup               -> Runs automated stock firmware backup + SHA-256 checksums
-  - /firmware/verify/{backup_id}   -> Verifies SHA-256 checksums of a saved stock backup
-  - /firmware/restore/{backup_id}  -> Runs safe automated stock firmware restore (supports dry_run)
+CamBuddy Local Mac Companion Bridge (iCSee / Xiongmai DVRIP AVTalk + go2rtc)
+Bridges the Better Auth Next.js Dashboard with your physical iCSee screen CCTV camera on LAN:
+  - /health                        -> Bridge, camera IP, and AVTalk LCD streaming status
+  - /probe?ip=...                  -> Safe LAN port probe (22, 23, 554, 8899, 34567)
+  - /device/info                   -> Live iCSee DVRIP SystemInfo (firmware version, SoC, serial)
+  - /avtalk/start                  -> Opens 3-socket DVRIP AVTalk + starts 240x320 H.265 avatar LCD stream
+  - /avtalk/stop                   -> Cleanly stops AVTalk LCD stream & closes sockets
+  - /snapshot                      -> Grabs live JPEG frame from go2rtc (dvrip://) or RTSP
+  - /ptz/{direction}               -> Controls 360°/90° pan/tilt via DVRIP OPPTZControl
+  - /avatar                        -> Updates live animated avatar appearance on the iCSee LCD
+  - /speak                         -> Synthesizes 8 kHz G.711 A-law speech + lip-sync mouth to iCSee speaker/LCD
+  - /firmware/*                    -> Automated iCSee stock firmware backup, SHA-256 verify, and safe restore
 """
 
 from __future__ import annotations
@@ -34,26 +34,32 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from dvrip_avtalk import DvripAvTalkClient, pcm16_8k_to_alaw_chunks
+from avatar_streamer import AvTalkAvatarStreamer
+from dvrip_avtalk import (
+    AvTalkProfile,
+    DvripAvTalkClient,
+    fetch_system_info,
+    pcm16_8k_to_alaw_chunks,
+)
 
-CAMERA_PROTOCOL = os.getenv("CAMERA_PROTOCOL", "v380_pro")
+CAMERA_PROTOCOL = os.getenv("CAMERA_PROTOCOL", "dvrip_avtalk")
 CAMERA_IP = os.getenv("CAMERA_IP", "192.168.1.100")
 CAMERA_USER = os.getenv("CAMERA_USER", "admin")
 CAMERA_PASS = os.getenv("CAMERA_PASS", "")
 DVRIP_PORT = int(os.getenv("DVRIP_PORT", "34567"))
 RTSP_URL = os.getenv(
-    "RTSP_URL", f"rtsp://{CAMERA_USER}:{CAMERA_PASS}@{CAMERA_IP}:554/live/ch00_0"
+    "RTSP_URL",
+    f"rtsp://{CAMERA_USER}:{CAMERA_PASS}@{CAMERA_IP}:554/user={CAMERA_USER}&password={CAMERA_PASS}&channel=1&stream=0.sdp?",
 )
-V380_DECODER_URL = os.getenv("V380_DECODER_URL", "http://localhost:8080").rstrip("/")
 GO2RTC_URL = os.getenv("GO2RTC_URL", "http://localhost:1984").rstrip("/")
-GO2RTC_STREAM = os.getenv("GO2RTC_STREAM", "v380_companion")
+GO2RTC_STREAM = os.getenv("GO2RTC_STREAM", "icsee_companion")
 
 BRIDGE_DIR = Path(__file__).resolve().parent
 BACKUP_ROOT = BRIDGE_DIR / "backups"
 BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
 FW_SCRIPT = BRIDGE_DIR / "firmware_backup_restore.sh"
 
-app = FastAPI(title="CamBuddy Local CCTV Companion Bridge")
+app = FastAPI(title="CamBuddy Local iCSee CCTV Companion Bridge")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -61,8 +67,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-active_avatar: dict[str, Any] = {"preset": "hijab_companion", "accentColor": "#f472b6"}
+active_avatar: dict[str, Any] = {
+    "preset": "hijab_companion",
+    "accentColor": "#f472b6",
+    "bgTheme": "sky",
+    "animationSpeed": 1.0,
+    "showWifiHud": True,
+}
 avtalk_client: DvripAvTalkClient | None = None
+avatar_streamer: AvTalkAvatarStreamer | None = None
+
+
+class AvTalkStartRequest(BaseModel):
+    host: str = CAMERA_IP
+    port: int = DVRIP_PORT
+    username: str = CAMERA_USER
+    password: str = CAMERA_PASS
+    width: int = 240
+    height: int = 320
+    fps: int = 10
 
 
 class SpeakPayload(BaseModel):
@@ -73,6 +96,9 @@ class SpeakPayload(BaseModel):
 
 class FirmwareBackupRequest(BaseModel):
     camera_ip: str = CAMERA_IP
+    dvrip_port: int = DVRIP_PORT
+    camera_user: str = CAMERA_USER
+    camera_pass: str = CAMERA_PASS
     sd_volume: str = ""
     telnet_user: str = "root"
     telnet_pass: str = ""
@@ -116,30 +142,78 @@ async def health():
         "status": "ok",
         "protocol": CAMERA_PROTOCOL,
         "camera_ip": CAMERA_IP,
-        "v380_decoder_url": V380_DECODER_URL,
+        "dvrip_port": DVRIP_PORT,
         "go2rtc_url": GO2RTC_URL,
+        "avtalk_active": bool(avtalk_client and avatar_streamer),
         "avatar": active_avatar,
     }
 
 
 @app.get("/probe")
 async def probe_camera(ip: str = Query(default=CAMERA_IP)):
-    """Safely check open ports on the camera without sending any exploits or firmware writes."""
+    """Safely check open ports on the iCSee camera without sending any exploits or firmware writes."""
     ports = {
         "ssh_22": check_tcp_port(ip, 22),
         "telnet_23": check_tcp_port(ip, 23),
         "rtsp_554": check_tcp_port(ip, 554),
         "onvif_8899": check_tcp_port(ip, 8899),
-        "v380_8800": check_tcp_port(ip, 8800),
-        "v380_9800": check_tcp_port(ip, 9800),
         "dvrip_34567": check_tcp_port(ip, 34567),
     }
-    recommended = "v380_pro"
-    if ports["dvrip_34567"]:
-        recommended = "dvrip_avtalk"
-    elif ports["rtsp_554"]:
-        recommended = "rtsp_onvif"
+    recommended = "dvrip_avtalk" if ports["dvrip_34567"] else "rtsp_onvif"
     return {"ip": ip, "ports": ports, "recommended_protocol": recommended}
+
+
+@app.get("/device/info")
+async def device_info(
+    ip: str = Query(default=CAMERA_IP),
+    port: int = Query(default=DVRIP_PORT),
+    username: str = Query(default=CAMERA_USER),
+    password: str = Query(default=CAMERA_PASS),
+):
+    try:
+        info = await fetch_system_info(ip, port, username, password)
+        return {"ok": True, "system_info": info}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"DVRIP SystemInfo failed: {exc}")
+
+
+@app.post("/avtalk/start")
+async def start_avtalk(req: AvTalkStartRequest):
+    global avtalk_client, avatar_streamer
+    if avtalk_client or avatar_streamer:
+        await stop_avtalk()
+
+    profile = AvTalkProfile(width=req.width, height=req.height, fps=req.fps)
+    client = DvripAvTalkClient(
+        host=req.host,
+        port=req.port,
+        username=req.username,
+        password=req.password,
+        profile=profile,
+    )
+    try:
+        await client.connect()
+        streamer = AvTalkAvatarStreamer(client, profile)
+        streamer.update_config(active_avatar)
+        await streamer.start()
+        avtalk_client = client
+        avatar_streamer = streamer
+        return {"ok": True, "avtalk_active": True, "target": f"{req.host}:{req.port}"}
+    except Exception as exc:
+        await client.close()
+        raise HTTPException(status_code=502, detail=f"AVTalk start failed: {exc}")
+
+
+@app.post("/avtalk/stop")
+async def stop_avtalk():
+    global avtalk_client, avatar_streamer
+    if avatar_streamer:
+        await avatar_streamer.stop()
+        avatar_streamer = None
+    if avtalk_client:
+        await avtalk_client.close()
+        avtalk_client = None
+    return {"ok": True, "avtalk_active": False}
 
 
 @app.get("/firmware/backups")
@@ -164,9 +238,21 @@ async def list_firmware_backups():
 
 @app.post("/firmware/backup")
 async def run_firmware_backup(req: FirmwareBackupRequest):
-    """Trigger the automated stock firmware backup flow and return verified manifest."""
+    """Trigger the automated iCSee stock firmware backup flow and return verified manifest."""
     if FW_SCRIPT.exists():
-        args = ["bash", str(FW_SCRIPT), "backup", "--ip", req.camera_ip]
+        args = [
+            "bash",
+            str(FW_SCRIPT),
+            "backup",
+            "--ip",
+            req.camera_ip,
+            "--port",
+            str(req.dvrip_port),
+            "--user",
+            req.camera_user,
+            "--pass",
+            req.camera_pass,
+        ]
         if req.sd_volume.strip():
             args.extend(["--sd", req.sd_volume.strip()])
         if req.telnet_user.strip():
@@ -191,30 +277,7 @@ async def run_firmware_backup(req: FirmwareBackupRequest):
             "log": log_text,
         }
 
-    # Fallback pure-Python snapshot if script is missing
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    backup_id = f"{ts}_{req.camera_ip}"
-    out_dir = BACKUP_ROOT / backup_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-    probe = await probe_camera(req.camera_ip)
-    manifest = {
-        "backup_id": backup_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "camera_ip": req.camera_ip,
-        "backup_mode": "sd_config_snapshot",
-        "bootloader_protected": True,
-        "ports": probe["ports"],
-        "sd_volume": req.sd_volume,
-    }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    (out_dir / "restore_stock_ceshi.ini").write_text("[CONST_PARAM]\nrtsp=0\nonvif=0\n")
-    sums = [
-        f"{sha256_file(p)}  ./{p.name}"
-        for p in sorted(out_dir.iterdir())
-        if p.is_file() and p.name != "SHA256SUMS.txt"
-    ]
-    (out_dir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
-    return {"ok": True, "latest": manifest, "log": "Stock baseline backup created."}
+    raise HTTPException(status_code=500, detail="firmware_backup_restore.sh not found")
 
 
 @app.post("/firmware/verify/{backup_id}")
@@ -282,19 +345,16 @@ async def restore_firmware_backup(backup_id: str, req: FirmwareRestoreRequest):
 
 @app.get("/snapshot")
 async def snapshot():
-    """Fetch a live JPEG frame from V380Decoder, go2rtc, or ffmpeg RTSP."""
+    """Fetch a live JPEG frame from go2rtc (dvrip://) or direct iCSee RTSP."""
     async with httpx.AsyncClient(timeout=4.0) as client:
-        for url in (
-            f"{V380_DECODER_URL}/snapshot",
-            f"{GO2RTC_URL}/api/frame.jpeg?src={GO2RTC_STREAM}",
-        ):
-            try:
-                res = await client.get(url)
-                if res.status_code == 200 and len(res.content) > 512:
-                    b64 = base64.b64encode(res.content).decode("ascii")
-                    return {"imageBase64": f"data:image/jpeg;base64,{b64}", "source": url}
-            except Exception:
-                continue
+        url = f"{GO2RTC_URL}/api/frame.jpeg?src={GO2RTC_STREAM}"
+        try:
+            res = await client.get(url)
+            if res.status_code == 200 and len(res.content) > 512:
+                b64 = base64.b64encode(res.content).decode("ascii")
+                return {"imageBase64": f"data:image/jpeg;base64,{b64}", "source": url}
+        except Exception:
+            pass
 
     if shutil.which("ffmpeg"):
         try:
@@ -324,7 +384,7 @@ async def snapshot():
 
     raise HTTPException(
         status_code=503,
-        detail="Could not capture frame from V380Decoder, go2rtc, or RTSP.",
+        detail="Could not capture frame from go2rtc or iCSee RTSP.",
     )
 
 
@@ -333,36 +393,37 @@ async def ptz(direction: str):
     if direction not in {"left", "right", "up", "down", "center", "stop"}:
         raise HTTPException(status_code=400, detail="Unsupported PTZ direction")
 
-    if CAMERA_PROTOCOL == "dvrip_avtalk" and avtalk_client:
+    if avtalk_client:
         await avtalk_client.send_ptz(direction)
+        if direction in {"left", "right", "up", "down"}:
+            await asyncio.sleep(0.35)
+            await avtalk_client.send_ptz("stop")
         return {"ok": True, "via": "dvrip_avtalk", "direction": direction}
 
-    if direction in {"left", "right", "up", "down"}:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            try:
-                res = await client.post(f"{V380_DECODER_URL}/api/ptz/{direction}")
-                if res.status_code < 400:
-                    return {"ok": True, "via": "v380_decoder", "direction": direction}
-            except Exception:
-                pass
-
-    return {"ok": False, "detail": "No active PTZ transport (start V380Decoder or DVRIP)"}
+    return {
+        "ok": False,
+        "detail": "Start AVTalk LCD stream first to connect DVRIP PTZ control.",
+    }
 
 
 @app.post("/avatar")
 async def update_avatar(payload: dict[str, Any]):
     global active_avatar
-    active_avatar = payload
+    active_avatar.update(payload)
+    if avatar_streamer:
+        avatar_streamer.update_config(active_avatar)
     return {"ok": True, "avatar": active_avatar}
 
 
 @app.post("/speak")
 async def speak(payload: SpeakPayload):
-    """Synthesize speech and route to DVRIP AVTalk speaker (if connected) or macOS speaker."""
+    """Synthesize speech into 8 kHz G.711 A-law and stream to the iCSee speaker + lip-sync LCD."""
     if payload.avatar:
         active_avatar.update(payload.avatar)
+        if avatar_streamer:
+            avatar_streamer.update_config(active_avatar)
 
-    if CAMERA_PROTOCOL == "dvrip_avtalk" and avtalk_client and shutil.which("ffmpeg"):
+    if avtalk_client and shutil.which("ffmpeg"):
         with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tmp:
             aiff_path = tmp.name
         try:
@@ -384,9 +445,15 @@ async def speak(payload: SpeakPayload):
                     ],
                     stderr=subprocess.DEVNULL,
                 )
-                for chunk in pcm16_8k_to_alaw_chunks(pcm):
-                    await avtalk_client.send_alaw_audio(chunk)
-                    await asyncio.sleep(0.04)
+                if avatar_streamer:
+                    avatar_streamer.set_speaking(True)
+                try:
+                    for chunk in pcm16_8k_to_alaw_chunks(pcm):
+                        await avtalk_client.send_alaw_audio(chunk)
+                        await asyncio.sleep(0.04)
+                finally:
+                    if avatar_streamer:
+                        avatar_streamer.set_speaking(False)
                 return {"ok": True, "via": "dvrip_avtalk"}
         finally:
             if os.path.exists(aiff_path):

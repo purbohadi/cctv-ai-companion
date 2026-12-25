@@ -9,7 +9,9 @@ import {
     HardDrive,
     Laptop,
     Loader2,
+    MonitorPlay,
     Save,
+    Square,
     Terminal,
     Usb,
     Wifi,
@@ -34,35 +36,30 @@ interface HardwareSetupPanelProps {
 
 const GITHUB_STACK = [
     {
-        name: "PyanSofyan/V380Decoder",
-        role: "V380 Pro Encrypted Stream Decoder → RTSP + ONVIF + PTZ REST API",
-        url: "https://github.com/PyanSofyan/V380Decoder",
-        tag: "V380 Pro Core",
-    },
-    {
-        name: "cimplesid/v380-mac",
-        role: "OpenV380 native macOS app with live view, two-way talk & PTZ (V380 Pro + iCSee)",
-        url: "https://github.com/cimplesid/v380-mac",
-        tag: "macOS Native",
+        name: "voidnullvalue/Icsee-android",
+        role: "Hardware-verified iCSee DVRIP + AVTalk protocol (240×320 H.265 screen + 8 kHz G.711 A-law speaker + PTZ)",
+        url: "https://github.com/voidnullvalue/Icsee-android",
+        tag: "iCSee AVTalk",
     },
     {
         name: "AlexxIT/go2rtc",
-        role: "Zero-latency WebRTC / MSE / RTSP / DVRIP camera streaming server",
+        role: "Native dvrip:// live video + two-way audio WebRTC/MSE/MJPEG server for iCSee/Xiongmai cameras",
         url: "https://github.com/AlexxIT/go2rtc",
         tag: "Media Hub",
     },
     {
-        name: "voidnullvalue/Icsee-android",
-        role: "Hardware-verified DVRIP AVTalk protocol (240×320 H.265 screen + G.711 A-law speaker)",
-        url: "https://github.com/voidnullvalue/Icsee-android",
-        tag: "AVTalk Spec",
+        name: "dbuezas/icsee-ptz",
+        role: "iCSee/Xiongmai LAN discovery, Sofia password hash, PTZ presets, and browser Wi-Fi QR setup",
+        url: "https://github.com/dbuezas/icsee-ptz",
+        tag: "iCSee LAN",
+    },
+    {
+        name: "OpenIPC/python-dvr",
+        role: "Xiongmai DVRIP system info, device configuration, and backup utilities over TCP 34567",
+        url: "https://github.com/OpenIPC/python-dvr",
+        tag: "DVRIP Tools",
     },
 ];
-
-const CESHI_INI_CONTENT = `[CONST_PARAM]
-rtsp=1
-onvif=1
-`;
 
 export function HardwareSetupPanel({
     device,
@@ -70,28 +67,31 @@ export function HardwareSetupPanel({
     onBridgeStatusChange,
 }: HardwareSetupPanelProps) {
     const [form, setForm] = useState({
-        name: device?.name ?? "Desk V380 Pro Companion",
-        modelName:
-            device?.modelName ?? "SMARTCOM / V380 Pro 360° PTZ Video-Call",
-        protocol: (device?.protocol ?? "v380_pro") as CameraProtocol,
+        name: device?.name ?? "Desk iCSee Companion",
+        modelName: device?.modelName ?? "SMARTCOM iCSee 360° PTZ Video-Call",
+        protocol: (device?.protocol ?? "dvrip_avtalk") as CameraProtocol,
         v380DeviceId: device?.v380DeviceId ?? "",
         hostIp: device?.hostIp ?? "192.168.1.100",
         dvripPort: device?.dvripPort ?? 34567,
         onvifPort: device?.onvifPort ?? 8899,
         rtspPort: device?.rtspPort ?? 554,
-        rtspPath: device?.rtspPath ?? "/live/ch00_0",
+        rtspPath:
+            device?.rtspPath ??
+            "/user=admin&password=&channel=1&stream=0.sdp?",
         username: device?.username ?? "admin",
         password: "",
-        v380DecoderUrl: device?.v380DecoderUrl ?? "http://localhost:8080",
+        v380DecoderUrl: device?.v380DecoderUrl ?? "http://localhost:1984",
         bridgeUrl: device?.bridgeUrl ?? "http://localhost:8765",
         go2rtcUrl: device?.go2rtcUrl ?? "http://localhost:1984",
-        go2rtcStream: device?.go2rtcStream ?? "v380_companion",
+        go2rtcStream: device?.go2rtcStream ?? "icsee_companion",
         screenWidth: device?.screenWidth ?? 240,
         screenHeight: device?.screenHeight ?? 320,
         screenFps: device?.screenFps ?? 10,
     });
     const [saving, setSaving] = useState(false);
     const [probing, setProbing] = useState(false);
+    const [avtalkRunning, setAvtalkRunning] = useState(false);
+    const [togglingAvtalk, setTogglingAvtalk] = useState(false);
     const [bridgeHealth, setBridgeHealth] = useState<string | null>(null);
 
     const handleSave = async (e: React.FormEvent) => {
@@ -105,7 +105,7 @@ export function HardwareSetupPanel({
                 body: JSON.stringify(form),
             });
             if (!res.ok) throw new Error("Failed to update device");
-            toast.success("Camera hardware settings saved");
+            toast.success("iCSee hardware settings saved");
             await onRefresh();
         } catch (err) {
             toast.error(
@@ -148,12 +148,14 @@ export function HardwareSetupPanel({
                 status?: string;
                 protocol?: string;
                 camera_ip?: string;
+                avtalk_active?: boolean;
             };
             onBridgeStatusChange(true);
+            setAvtalkRunning(Boolean(json.avtalk_active));
             setBridgeHealth(
-                `Connected! Bridge status: ${json.status || "ok"} (${json.protocol || form.protocol} → ${json.camera_ip || form.hostIp})`,
+                `Connected! Bridge status: ${json.status || "ok"} (${json.protocol || "dvrip_avtalk"} → ${json.camera_ip || form.hostIp}:${form.dvripPort}) • AVTalk LCD: ${json.avtalk_active ? "STREAMING" : "Standby"}`,
             );
-            toast.success("Local Mac bridge is online!");
+            toast.success("Local Mac iCSee bridge is online!");
         } catch {
             onBridgeStatusChange(false);
             setBridgeHealth(
@@ -164,43 +166,84 @@ export function HardwareSetupPanel({
         }
     };
 
-    const rtspSource =
-        form.protocol === "v380_pro"
-            ? `rtsp://host.docker.internal:8554/live`
-            : form.protocol === "dvrip_avtalk"
-              ? `dvrip://${form.username}:${form.password || "<PASSWORD>"}@${form.hostIp}:${form.dvripPort}`
-              : `rtsp://${form.username}:${form.password || "<PASSWORD>"}@${form.hostIp}:${form.rtspPort}${form.rtspPath}`;
+    const handleToggleAvtalk = async () => {
+        setTogglingAvtalk(true);
+        const base = form.bridgeUrl.replace(/\/$/, "");
+        try {
+            const endpoint = avtalkRunning ? "/avtalk/stop" : "/avtalk/start";
+            const res = await fetch(`${base}${endpoint}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    host: form.hostIp,
+                    port: form.dvripPort,
+                    username: form.username,
+                    password: form.password,
+                    width: form.screenWidth,
+                    height: form.screenHeight,
+                    fps: form.screenFps,
+                }),
+            });
+            const data = (await res.json()) as {
+                ok?: boolean;
+                avtalk_active?: boolean;
+                detail?: string;
+            };
+            if (!res.ok) {
+                throw new Error(data.detail || "AVTalk request failed");
+            }
+            const nextState = Boolean(data.avtalk_active);
+            setAvtalkRunning(nextState);
+            toast.success(
+                nextState
+                    ? "AVTalk live! Streaming 240×320 H.265 avatar to iCSee screen"
+                    : "AVTalk stream stopped",
+            );
+        } catch (err) {
+            toast.error(
+                err instanceof Error
+                    ? err.message
+                    : "Could not start AVTalk — check Mac bridge & camera IP",
+            );
+        } finally {
+            setTogglingAvtalk(false);
+        }
+    };
 
-    const generatedGo2rtcYaml = `# Auto-generated go2rtc.yaml for ${form.name}
+    const passForYaml = form.password || "";
+    const generatedGo2rtcYaml = `# Auto-generated go2rtc.yaml for ${form.name} (iCSee / Xiongmai DVRIP)
 api:
   listen: ":1984"
   origin: "*"
 
 streams:
   ${form.go2rtcStream}:
-    - ${rtspSource}
-    - rtsp://${form.username}:${form.password || "<PASSWORD>"}@${form.hostIp}:${form.rtspPort}${form.rtspPath}
+    - dvrip://${form.username}:${passForYaml}@${form.hostIp}:${form.dvripPort}
+    - dvrip://${form.username}:${passForYaml}@${form.hostIp}:${form.dvripPort}?backchannel=1
+    - rtsp://${form.username}:${passForYaml}@${form.hostIp}:${form.rtspPort}${form.rtspPath}
 `;
 
-    const generatedV380Cmd = `./V380Decoder --id ${form.v380DeviceId || "<DEVICE_ID_ON_STICKER>"} --username ${form.username} --password "${form.password || "<CAMERA_PASSWORD>"}" --ip ${form.hostIp} --output rtsp --enable-onvif --enable-mjpeg --enable-api`;
+    const generatedMacLaunchCmd = `cd bridge && CAMERA_IP=${form.hostIp} CAMERA_USER=${form.username} CAMERA_PASS="${form.password}" ./mac-setup.sh`;
 
     return (
         <div className="space-y-6">
-            {/* Hardware Reality Banner for V380 Pro + 16GB SD + Mac + USB Cable */}
+            {/* Hardware Guide for iCSee + 16GB SD + Mac + USB Cable */}
             <div className="grid gap-4 lg:grid-cols-3">
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                     <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                         <Usb className="h-4 w-4 text-sky-600" />
-                        1. Mac + USB Cable
+                        1. iCSee App + Mac Wi-Fi
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                        On V380 Pro screen cameras, the USB cable is{" "}
+                        Plug the USB cable for{" "}
                         <strong className="text-slate-900">
                             5V power only
                         </strong>{" "}
-                        (not USB webcam/data). Plug it into your Mac or a 5V
-                        adapter for power — your Mac talks to the camera over{" "}
-                        <strong className="text-slate-900">Wi-Fi / LAN</strong>.
+                        and pair the camera to your home Wi-Fi using the{" "}
+                        <strong className="text-slate-900">iCSee app</strong>{" "}
+                        (same Wi-Fi as your Mac). iCSee exposes{" "}
+                        <code>DVRIP :34567</code> natively over LAN for direct{" "}
+                        <strong>AVTalk</strong> screen + speaker streaming!
                     </p>
                 </div>
 
@@ -211,39 +254,26 @@ streams:
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-slate-600">
                         <strong className="text-slate-900">
-                            Yes, 16GB FAT32 is ideal!
+                            No SD hack needed for iCSee!
                         </strong>{" "}
-                        Insert it into your Mac&apos;s SD reader, format as{" "}
-                        <code>MS-DOS (FAT32)</code>, copy{" "}
-                        <code>ceshi.ini</code> to the root folder, boot the
-                        camera for 3–5 min, then remove the file to unlock local
-                        RTSP &amp; ONVIF.
+                        DVRIP port <code>34567</code> and RTSP work natively
+                        without <code>ceshi.ini</code>. Format your 16GB microSD
+                        card as <code>MS-DOS (FAT32)</code> for local recordings
+                        and verified stock firmware MTD dumps if Telnet is open.
                     </p>
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                            downloadFile("ceshi.ini", CESHI_INI_CONTENT)
-                        }
-                        className="mt-3 h-8 w-full text-xs"
-                    >
-                        <Download className="mr-1.5 h-3.5 w-3.5" />
-                        Download ceshi.ini for 16GB SD Card
-                    </Button>
                 </div>
 
                 <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 shadow-xs">
                     <div className="flex items-center gap-2 text-sm font-semibold text-amber-950">
                         <AlertTriangle className="h-4 w-4 text-amber-600" />
-                        3. Safe Firmware Rule
+                        3. Safe iCSee Firmware Rule
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-amber-900/90">
-                        <strong>Do NOT flash random .bin firmware</strong> onto
-                        a screen V380 Pro — LCD SPI drivers differ by SoC
-                        (Anyka/Goke/XM) and wrong firmware can brick the screen.
-                        Update via the official V380 Pro app only, then run our{" "}
-                        <code>bridge/mac-setup.sh</code> port probe first!
+                        <strong>Keep stock iCSee firmware</strong> (update only
+                        inside the official <strong>iCSee</strong> app). Do NOT
+                        flash random third-party <code>.bin</code> files onto a
+                        screen camera — GK7201 / XM530V200 SPI LCD drivers vary
+                        by board and wrong firmware can brick the display.
                     </p>
                 </div>
             </div>
@@ -257,14 +287,16 @@ streams:
                     <div>
                         <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                             <Wifi className="h-4 w-4 text-emerald-600" />
-                            CCTV Device & Bridge Configuration
+                            iCSee Camera &amp; DVRIP AVTalk Configuration
                         </h3>
                         <p className="text-xs text-slate-500">
-                            Configure your V380 Pro (or iCSee DVRIP) device IP,
-                            Device ID, and local Mac companion bridge.
+                            Streams animated 240×320 H.265 avatar video + 8 kHz
+                            G.711 A-law speech straight to your iCSee
+                            camera&apos;s LCD screen and speaker over TCP{" "}
+                            <code>34567</code>.
                         </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <Button
                             type="button"
                             size="sm"
@@ -278,6 +310,28 @@ streams:
                                 <Laptop className="mr-1.5 h-3.5 w-3.5" />
                             )}
                             Test Mac Bridge
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            onClick={handleToggleAvtalk}
+                            disabled={togglingAvtalk}
+                            className={
+                                avtalkRunning
+                                    ? "bg-rose-600 text-white hover:bg-rose-700"
+                                    : "bg-emerald-600 text-white hover:bg-emerald-700"
+                            }
+                        >
+                            {togglingAvtalk ? (
+                                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                            ) : avtalkRunning ? (
+                                <Square className="mr-1.5 h-3.5 w-3.5" />
+                            ) : (
+                                <MonitorPlay className="mr-1.5 h-3.5 w-3.5" />
+                            )}
+                            {avtalkRunning
+                                ? "Stop AVTalk LCD"
+                                : "Stream Avatar to iCSee LCD"}
                         </Button>
                         <Button
                             type="submit"
@@ -318,42 +372,23 @@ streams:
                                     ...form,
                                     protocol: p,
                                     rtspPath:
-                                        p === "v380_pro"
-                                            ? "/live/ch00_0"
-                                            : "/user=admin&password=&channel=1&stream=0.sdp?",
+                                        p === "dvrip_avtalk"
+                                            ? "/user=admin&password=&channel=1&stream=0.sdp?"
+                                            : "/live/ch00_0",
                                 });
                             }}
                             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-xs shadow-xs"
                         >
-                            <option value="v380_pro">
-                                V380 Pro (Macrovideo / V380Decoder + RTSP)
-                            </option>
                             <option value="dvrip_avtalk">
-                                iCSee / Xiongmai (DVRIP 34567 + AVTalk Screen)
-                            </option>
-                            <option value="rtsp_onvif">
-                                Standard RTSP + ONVIF (ceshi.ini unlocked)
+                                iCSee / Xiongmai (DVRIP 34567 + AVTalk LCD)
                             </option>
                             <option value="go2rtc_webrtc">
-                                go2rtc WebRTC Relay
+                                go2rtc DVRIP / WebRTC Relay
+                            </option>
+                            <option value="rtsp_onvif">
+                                Generic RTSP + ONVIF
                             </option>
                         </select>
-                    </div>
-
-                    <div className="space-y-1.5">
-                        <Label className="text-xs">
-                            V380 Device ID (on camera sticker)
-                        </Label>
-                        <Input
-                            value={form.v380DeviceId}
-                            onChange={(e) =>
-                                setForm({
-                                    ...form,
-                                    v380DeviceId: e.target.value,
-                                })
-                            }
-                            placeholder="e.g. 54829103"
-                        />
                     </div>
 
                     <div className="space-y-1.5">
@@ -368,7 +403,25 @@ streams:
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label className="text-xs">Camera Username</Label>
+                        <Label className="text-xs">DVRIP TCP Port</Label>
+                        <Input
+                            type="number"
+                            value={form.dvripPort}
+                            onChange={(e) =>
+                                setForm({
+                                    ...form,
+                                    dvripPort:
+                                        Number.parseInt(e.target.value, 10) ||
+                                        34567,
+                                })
+                            }
+                        />
+                    </div>
+
+                    <div className="space-y-1.5">
+                        <Label className="text-xs">
+                            iCSee Username (default: admin)
+                        </Label>
                         <Input
                             value={form.username}
                             onChange={(e) =>
@@ -379,8 +432,10 @@ streams:
 
                     <div className="space-y-1.5">
                         <Label className="text-xs">
-                            Camera Password{" "}
-                            {device?.hasPassword ? "(saved)" : ""}
+                            iCSee Password{" "}
+                            {device?.hasPassword
+                                ? "(saved)"
+                                : "(blank if default)"}
                         </Label>
                         <Input
                             type="password"
@@ -388,47 +443,29 @@ streams:
                             onChange={(e) =>
                                 setForm({ ...form, password: e.target.value })
                             }
-                            placeholder="Set in V380 Pro app"
+                            placeholder="iCSee app password (or leave blank)"
                         />
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label className="text-xs">RTSP Port &amp; Path</Label>
+                        <Label className="text-xs">RTSP Path (Port 554)</Label>
                         <Input
                             value={form.rtspPath}
                             onChange={(e) =>
                                 setForm({ ...form, rtspPath: e.target.value })
                             }
-                            placeholder="/live/ch00_0"
+                            placeholder="/user=admin&password=&channel=1&stream=0.sdp?"
                         />
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label className="text-xs">
-                            Local Mac Bridge URL
-                        </Label>
+                        <Label className="text-xs">Local Mac Bridge URL</Label>
                         <Input
                             value={form.bridgeUrl}
                             onChange={(e) =>
                                 setForm({ ...form, bridgeUrl: e.target.value })
                             }
                             placeholder="http://localhost:8765"
-                        />
-                    </div>
-
-                    <div className="space-y-1.5">
-                        <Label className="text-xs">
-                            V380Decoder API URL (Mac)
-                        </Label>
-                        <Input
-                            value={form.v380DecoderUrl}
-                            onChange={(e) =>
-                                setForm({
-                                    ...form,
-                                    v380DecoderUrl: e.target.value,
-                                })
-                            }
-                            placeholder="http://localhost:8080"
                         />
                     </div>
 
@@ -456,9 +493,9 @@ streams:
                         />
                     </div>
 
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 sm:col-span-2">
                         <Label className="text-xs">
-                            LCD Screen Spec (W × H @ FPS)
+                            AVTalk LCD Screen Spec (W × H @ FPS)
                         </Label>
                         <div className="flex items-center gap-1.5">
                             <Input
@@ -468,8 +505,10 @@ streams:
                                     setForm({
                                         ...form,
                                         screenWidth:
-                                            Number.parseInt(e.target.value, 10) ||
-                                            240,
+                                            Number.parseInt(
+                                                e.target.value,
+                                                10,
+                                            ) || 240,
                                     })
                                 }
                                 className="h-9 text-xs"
@@ -482,12 +521,15 @@ streams:
                                     setForm({
                                         ...form,
                                         screenHeight:
-                                            Number.parseInt(e.target.value, 10) ||
-                                            320,
+                                            Number.parseInt(
+                                                e.target.value,
+                                                10,
+                                            ) || 320,
                                     })
                                 }
                                 className="h-9 text-xs"
                             />
+                            <span className="text-xs text-slate-400">@</span>
                             <Input
                                 type="number"
                                 value={form.screenFps}
@@ -495,22 +537,25 @@ streams:
                                     setForm({
                                         ...form,
                                         screenFps:
-                                            Number.parseInt(e.target.value, 10) ||
-                                            10,
+                                            Number.parseInt(
+                                                e.target.value,
+                                                10,
+                                            ) || 10,
                                     })
                                 }
                                 className="h-9 text-xs"
                             />
+                            <span className="text-xs text-slate-500">fps</span>
                         </div>
                     </div>
                 </div>
             </form>
 
-            {/* Ready-to-Use GitHub Stack & Auto-Generated Mac Commands */}
+            {/* Ready-to-Use iCSee GitHub Stack & Auto-Generated Mac Commands */}
             <div className="grid gap-4 lg:grid-cols-2">
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
                     <h3 className="text-sm font-semibold text-slate-900">
-                        Ready-to-Use Open-Source GitHub Stack
+                        Ready-to-Use Open-Source iCSee GitHub Stack
                     </h3>
                     <div className="space-y-2.5">
                         {GITHUB_STACK.map((repo) => (
@@ -547,7 +592,7 @@ streams:
                     <div className="flex items-center justify-between">
                         <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
                             <Terminal className="h-4 w-4 text-slate-700" />
-                            Generated Mac Setup Commands &amp; go2rtc.yaml
+                            Generated Mac Commands &amp; go2rtc.yaml
                         </h3>
                         <Button
                             type="button"
@@ -566,14 +611,14 @@ streams:
                     <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
                             <span>
-                                1. Run V380Decoder on your Mac (or bridge/mac-setup.sh)
+                                1. Start iCSee AVTalk Bridge on your Mac
                             </span>
                             <button
                                 type="button"
                                 onClick={() =>
                                     copyText(
-                                        "V380Decoder command",
-                                        generatedV380Cmd,
+                                        "Mac bridge command",
+                                        generatedMacLaunchCmd,
                                     )
                                 }
                                 className="inline-flex items-center gap-1 text-slate-700 hover:underline"
@@ -582,13 +627,13 @@ streams:
                             </button>
                         </div>
                         <pre className="overflow-x-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
-                            {generatedV380Cmd}
+                            {generatedMacLaunchCmd}
                         </pre>
                     </div>
 
                     <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                            <span>2. Generated go2rtc.yaml</span>
+                            <span>2. Generated go2rtc.yaml (Native DVRIP)</span>
                             <button
                                 type="button"
                                 onClick={() =>
@@ -607,22 +652,25 @@ streams:
                     <div className="flex items-start gap-2 rounded-xl bg-emerald-50/80 p-3 text-xs text-emerald-900">
                         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                         <span>
-                            <strong>One-command Mac launch:</strong> In this
-                            repo&apos;s <code>bridge/</code> folder, run{" "}
-                            <code>./mac-setup.sh</code> to probe your V380 Pro
-                            camera ports, generate your 16GB SD{" "}
-                            <code>ceshi.ini</code>, and start{" "}
-                            <code>go2rtc</code> + the Companion Bridge
-                            automatically.
+                            <strong>Direct AVTalk Screen Streaming:</strong>{" "}
+                            Make sure <code>ffmpeg</code> is installed on your
+                            Mac (<code>brew install ffmpeg</code>) so the bridge
+                            can encode your live animated 240×320 companion
+                            avatar into H.265 and stream it straight onto your
+                            iCSee camera&apos;s LCD over port <code>34567</code>
+                            !
                         </span>
                     </div>
                 </div>
             </div>
 
-            {/* Automated Stock CCTV Firmware Backup & Restore Flow */}
+            {/* Automated Stock iCSee Firmware Backup & Restore Flow */}
             <FirmwareSafetyPanel
                 cameraIp={form.hostIp}
                 bridgeUrl={form.bridgeUrl}
+                username={form.username}
+                password={form.password}
+                dvripPort={form.dvripPort}
             />
         </div>
     );

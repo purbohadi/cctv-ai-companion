@@ -52,7 +52,7 @@ interface ProviderFormState {
 }
 
 const DEFAULT_SYSTEM_PROMPT =
-    "Kamu adalah Nayla, AI companion ramah yang hidup di layar CCTV V380 Pro. Kamu bisa melihat melalui kamera, mendengar suara, dan berbicara balik singkat & natural (1-3 kalimat). Saat frame kamera dikirim, komentari secara hangat apa yang kamu lihat.";
+    "Kamu adalah Nayla, AI companion ramah yang hidup di layar CCTV iCSee. Kamu bisa melihat melalui kamera, mendengar suara, dan berbicara balik singkat & natural (1-3 kalimat). Saat frame kamera dikirim, komentari secara hangat apa yang kamu lihat.";
 
 function emptyForm(type: AiProviderType = "gemini"): ProviderFormState {
     const meta = PROVIDER_CATALOG[type];

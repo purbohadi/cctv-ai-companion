@@ -2,16 +2,16 @@
 set -euo pipefail
 
 # ==============================================================================
-# CamBuddy Automated Stock CCTV Firmware Backup & Restore Utility (macOS / Linux)
+# CamBuddy Automated Stock iCSee CCTV Firmware Backup & Restore Utility (macOS / Linux)
 # Supports:
-#   1. V380 Pro Stock Locked Firmware (Non-invasive SD config snapshot & rollback)
-#   2. Telnet-enabled V380 / iCSee / Xiongmai / Anyka / Ingenic cameras (Full /proc/mtd dump & restore)
+#   1. iCSee / Xiongmai DVRIP (TCP 34567) SystemInfo fingerprinting (exact FW version, SoC ID, serial)
+#   2. Telnet-enabled iCSee / Xiongmai cameras (Full /proc/mtd flash partition dump & restore)
 #   3. Hardware SPI Clip (CH341A + flashrom) double-read verified full ROM backup & restore
 #
 # Safety Guarantees:
-#   - Computes & verifies SHA-256 checksums for every backed-up artifact
+#   - Computes & verifies SHA-256 checksums for every backed-up file
 #   - NEVER overwrites mtd0 (U-Boot bootloader) unless --include-bootloader is explicitly passed
-#   - Supports --dry-run on restore to preview exact steps before touching camera/SD card
+#   - Supports --dry-run on restore to preview exact steps before touching flash/SD card
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +29,7 @@ sha256_cmd() {
 usage() {
   cat <<EOF
 Usage:
-  $(basename "$0") backup  --ip <CAMERA_IP> [--sd /Volumes/SDCARD] [--telnet-user root] [--telnet-pass ""]
+  $(basename "$0") backup  --ip <CAMERA_IP> [--port 34567] [--user admin] [--pass ""] [--sd /Volumes/SDCARD] [--telnet-user root] [--telnet-pass ""]
   $(basename "$0") verify  <BACKUP_DIR>
   $(basename "$0") restore <BACKUP_DIR> [--ip <CAMERA_IP>] [--sd /Volumes/SDCARD] [--dry-run] [--include-bootloader]
   $(basename "$0") ch341a-backup  [OUTPUT_NAME]
@@ -37,9 +37,9 @@ Usage:
   $(basename "$0") list
 
 Examples:
-  ./firmware_backup_restore.sh backup --ip 192.168.1.100 --sd /Volumes/NO_NAME
-  ./firmware_backup_restore.sh verify ./backups/20261224_130000_192.168.1.100
-  ./firmware_backup_restore.sh restore ./backups/20261224_130000_192.168.1.100 --sd /Volumes/NO_NAME --dry-run
+  ./firmware_backup_restore.sh backup --ip 192.168.1.100 --user admin --pass "" --sd /Volumes/NO_NAME
+  ./firmware_backup_restore.sh verify ./backups/20261225_130000_192.168.1.100
+  ./firmware_backup_restore.sh restore ./backups/20261225_130000_192.168.1.100 --ip 192.168.1.100 --dry-run
 EOF
 }
 
@@ -50,16 +50,16 @@ probe_port() {
 }
 
 cmd_list() {
-  echo "Saved stock firmware backups in ${BACKUP_ROOT}:"
+  echo "Saved stock iCSee backups in ${BACKUP_ROOT}:"
   if [[ -z "$(ls -A "${BACKUP_ROOT}" 2>/dev/null)" ]]; then
     echo "  (none yet)"
     return 0
   fi
   for dir in "${BACKUP_ROOT}"/*; do
     [[ -d "$dir" ]] || continue
-    local name
+    local name mode
     name="$(basename "$dir")"
-    local mode="unknown"
+    mode="unknown"
     if [[ -f "$dir/manifest.json" ]]; then
       mode="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('backup_mode','unknown'))" "$dir/manifest.json" 2>/dev/null || echo "unknown")"
     fi
@@ -69,6 +69,9 @@ cmd_list() {
 
 cmd_backup() {
   local cam_ip=""
+  local dvrip_port="34567"
+  local cam_user="admin"
+  local cam_pass=""
   local sd_path=""
   local telnet_user="root"
   local telnet_pass=""
@@ -76,6 +79,9 @@ cmd_backup() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ip) cam_ip="$2"; shift 2 ;;
+      --port) dvrip_port="$2"; shift 2 ;;
+      --user) cam_user="$2"; shift 2 ;;
+      --pass) cam_pass="$2"; shift 2 ;;
       --sd) sd_path="$2"; shift 2 ;;
       --telnet-user) telnet_user="$2"; shift 2 ;;
       --telnet-pass) telnet_pass="$2"; shift 2 ;;
@@ -84,64 +90,72 @@ cmd_backup() {
   done
 
   if [[ -z "$cam_ip" ]]; then
-    read -r -p "Camera LAN IP (e.g. 192.168.1.100): " cam_ip
+    read -r -p "iCSee Camera LAN IP (e.g. 192.168.1.100): " cam_ip
   fi
   cam_ip="${cam_ip:-192.168.1.100}"
 
-  local ts
+  local ts backup_id out_dir
   ts="$(date +%Y%m%d_%H%M%S)"
-  local backup_id="${ts}_${cam_ip}"
-  local out_dir="${BACKUP_ROOT}/${backup_id}"
+  backup_id="${ts}_${cam_ip}"
+  out_dir="${BACKUP_ROOT}/${backup_id}"
   mkdir -p "${out_dir}/sd_snapshot" "${out_dir}/mtd_dumps"
 
   echo "============================================================"
-  echo "  [1/4] Probing camera LAN ports on ${cam_ip}..."
+  echo "  [1/4] Probing iCSee LAN ports on ${cam_ip}..."
   echo "============================================================"
-  local p_ssh p_telnet p_rtsp p_onvif p_v380_1 p_v380_2 p_dvrip
+  local p_ssh p_telnet p_rtsp p_onvif p_dvrip
   p_ssh="$(probe_port "$cam_ip" 22)"
   p_telnet="$(probe_port "$cam_ip" 23)"
   p_rtsp="$(probe_port "$cam_ip" 554)"
   p_onvif="$(probe_port "$cam_ip" 8899)"
-  p_v380_1="$(probe_port "$cam_ip" 8800)"
-  p_v380_2="$(probe_port "$cam_ip" 9800)"
-  p_dvrip="$(probe_port "$cam_ip" 34567)"
+  p_dvrip="$(probe_port "$cam_ip" "$dvrip_port")"
 
-  echo "  SSH (22):     ${p_ssh}"
-  echo "  Telnet (23):  ${p_telnet}"
-  echo "  RTSP (554):   ${p_rtsp}"
-  echo "  ONVIF (8899): ${p_onvif}"
-  echo "  V380 (8800):  ${p_v380_1}"
-  echo "  V380 (9800):  ${p_v380_2}"
-  echo "  DVRIP(34567): ${p_dvrip}"
-
-  local backup_mode="sd_config_snapshot"
-  local mtd_count=0
+  echo "  SSH (22):            ${p_ssh}"
+  echo "  Telnet (23):         ${p_telnet}"
+  echo "  RTSP (554):          ${p_rtsp}"
+  echo "  ONVIF (8899):        ${p_onvif}"
+  echo "  iCSee DVRIP (${dvrip_port}): ${p_dvrip}"
 
   echo ""
   echo "============================================================"
-  echo "  [2/4] Backing up 16GB microSD card state (if mounted)..."
+  echo "  [2/4] Querying live iCSee DVRIP SystemInfo..."
   echo "============================================================"
+  local fw_version=""
+  local hw_id=""
+  local serial_no=""
+  local backup_mode="dvrip_baseline_snapshot"
+
+  if [[ "$p_dvrip" == "true" ]]; then
+    if python3 "${SCRIPT_DIR}/dvrip_avtalk.py" --sysinfo --ip "$cam_ip" --port "$dvrip_port" --user "$cam_user" --password "$cam_pass" > "${out_dir}/icsee_system_info.json" 2>/dev/null; then
+      fw_version="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])).get('SystemInfo',{}); print(d.get('SoftWareVersion',''))" "${out_dir}/icsee_system_info.json" 2>/dev/null || true)"
+      hw_id="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])).get('SystemInfo',{}); print(d.get('HardWare',''))" "${out_dir}/icsee_system_info.json" 2>/dev/null || true)"
+      serial_no="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])).get('SystemInfo',{}); print(d.get('SerialNo',''))" "${out_dir}/icsee_system_info.json" 2>/dev/null || true)"
+      echo "  ✅ Captured iCSee SystemInfo!"
+      echo "     Firmware: ${fw_version:-unknown}"
+      echo "     Hardware: ${hw_id:-unknown}"
+      echo "     SerialNo: ${serial_no:-unknown}"
+    else
+      echo "  ℹ️  DVRIP port responded but SystemInfo login failed (check --user / --pass)."
+      rm -f "${out_dir}/icsee_system_info.json"
+    fi
+  else
+    echo "  ℹ️  DVRIP port ${dvrip_port} not reachable right now — saving offline baseline."
+  fi
+
   if [[ -n "$sd_path" && -d "$sd_path" ]]; then
     ls -la "$sd_path" > "${out_dir}/sd_snapshot/sd_root_listing.txt"
-    for cfg in ceshi.ini factory_test.ini config.ini update.bin; do
-      if [[ -f "${sd_path}/${cfg}" ]]; then
-        cp "${sd_path}/${cfg}" "${out_dir}/sd_snapshot/${cfg}"
-        echo "  Saved existing SD file: ${cfg}"
-      fi
-    done
-    echo "  SD snapshot saved from ${sd_path}"
-  else
-    echo "  No --sd volume specified (skipping SD file snapshot)."
+    echo "  Saved 16GB SD listing from ${sd_path}"
   fi
 
   echo ""
   echo "============================================================"
-  echo "  [3/4] Checking for local shell (Telnet) for /proc/mtd dump..."
+  echo "  [3/4] Checking Telnet (23) for /proc/mtd flash dump..."
   echo "============================================================"
+  local mtd_count=0
   if [[ "$p_telnet" == "true" ]]; then
-    echo "  Telnet port 23 is OPEN! Attempting read-only /proc/mtd dump..."
+    echo "  Telnet port 23 is OPEN! Attempting read-only /proc/mtd dump to camera SD card..."
     if python3 - "$cam_ip" "$telnet_user" "$telnet_pass" "${out_dir}" <<'PYEOF'
-import os, re, socket, sys, time
+import os, re, socket, sys
 
 ip, user, pwd, out_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
@@ -174,21 +188,20 @@ with open(os.path.join(out_dir, "mtd_table.txt"), "w") as f:
 
 parts = re.findall(r"(mtd\d+):\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+\"([^\"]+)\"", mtd_out)
 if not parts:
-    print("  Telnet responded but /proc/mtd could not be authenticated/parsed (stock shell locked).")
+    print("  Telnet responded but /proc/mtd could not be authenticated/parsed.")
     sys.exit(2)
 
 print(f"  Discovered {len(parts)} MTD flash partitions:")
-for dev, size_hex, erase_hex, label in parts:
+for dev, size_hex, _erase_hex, label in parts:
     print(f"    - /dev/{dev} (0x{size_hex} bytes) [{label}]")
 
-# Dump partitions to the camera's mounted SD card if present (/mnt/sd or /mnt/mmc)
-s.sendall(b"mkdir -p /mnt/sd/cambuddy_stock_backup && for p in /dev/mtd*ro; do [ -e \"$p\" ] && dd if=\"$p\" of=\"/mnt/sd/cambuddy_stock_backup/$(basename $p).bin\" bs=65536; done; sync; echo BACKUP_DONE\n")
+s.sendall(b"mkdir -p /mnt/sd/cambuddy_icsee_backup && for p in /dev/mtd*ro; do [ -e \"$p\" ] && dd if=\"$p\" of=\"/mnt/sd/cambuddy_icsee_backup/$(basename $p).bin\" bs=65536; done; sync; echo BACKUP_DONE\n")
 dump_log = recv_some(s, 12.0)
 with open(os.path.join(out_dir, "mtd_dump_log.txt"), "w") as f:
     f.write(dump_log)
 s.close()
 if "BACKUP_DONE" in dump_log:
-    print("  ✅ Full MTD partitions dumped to camera SD card (/mnt/sd/cambuddy_stock_backup/)!")
+    print("  ✅ Full MTD partitions dumped to camera SD card (/mnt/sd/cambuddy_icsee_backup/)!")
     sys.exit(0)
 sys.exit(2)
 PYEOF
@@ -196,12 +209,12 @@ PYEOF
       backup_mode="mtd_full_dump"
       mtd_count="$(grep -c '^mtd' "${out_dir}/mtd_table.txt" 2>/dev/null || echo 0)"
     else
-      echo "  ℹ️  Camera shell requires vendor credentials or is locked. Stock SPI flash remains 100% untouched."
+      echo "  ℹ️  Camera Telnet requires vendor credentials. Stock SPI flash remains 100% untouched."
     fi
   else
-    echo "  ℹ️  Telnet port 23 is closed (normal on stock V380 Pro firmware)."
-    echo "      Your stock SPI flash is NOT modified by CamBuddy / V380Decoder / go2rtc / ceshi.ini."
-    echo "      Creating verified stock baseline + SD rollback bundle."
+    echo "  ℹ️  Telnet port 23 is closed (standard on stock iCSee firmware)."
+    echo "      CamBuddy AVTalk + go2rtc run purely over LAN TCP 34567 and NEVER modify your camera's flash!"
+    echo "      (For a raw offline SPI NOR ROM dump before any custom firmware mod, use: ./firmware_backup_restore.sh ch341a-backup)"
   fi
 
   echo ""
@@ -213,6 +226,10 @@ PYEOF
   "backup_id": "${backup_id}",
   "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "camera_ip": "${cam_ip}",
+  "camera_family": "icsee_dvrip",
+  "firmware_version": "${fw_version}",
+  "hardware_id": "${hw_id}",
+  "serial_no": "${serial_no}",
   "backup_mode": "${backup_mode}",
   "mtd_partition_count": ${mtd_count},
   "bootloader_protected": true,
@@ -221,20 +238,11 @@ PYEOF
     "telnet_23": ${p_telnet},
     "rtsp_554": ${p_rtsp},
     "onvif_8899": ${p_onvif},
-    "v380_8800": ${p_v380_1},
-    "v380_9800": ${p_v380_2},
     "dvrip_34567": ${p_dvrip}
   },
   "sd_volume": "${sd_path}"
 }
 JSON
-
-  # Generate clean stock-rollback ceshi.ini (disables local RTSP/ONVIF test flags)
-  cat > "${out_dir}/restore_stock_ceshi.ini" <<INI
-[CONST_PARAM]
-rtsp=0
-onvif=0
-INI
 
   (
     cd "${out_dir}"
@@ -243,7 +251,7 @@ INI
   )
 
   echo ""
-  echo "✅ Stock backup complete!"
+  echo "✅ Stock iCSee backup complete!"
   echo "   Location:  ${out_dir}"
   echo "   Mode:      ${backup_mode}"
   echo "   Checksums: ${out_dir}/SHA256SUMS.txt"
@@ -291,30 +299,13 @@ cmd_restore() {
   fi
 
   echo "============================================================"
-  echo "  [1/3] Verifying backup integrity before restore..."
+  echo "  [1/2] Verifying backup SHA-256 integrity before restore..."
   echo "============================================================"
   cmd_verify "$target_dir"
 
   echo ""
   echo "============================================================"
-  echo "  [2/3] Preparing 16GB microSD Stock Rollback..."
-  echo "============================================================"
-  if [[ -n "$sd_path" && -d "$sd_path" ]]; then
-    if [[ "$dry_run" == "true" ]]; then
-      echo "  [DRY-RUN] Would remove custom ceshi.ini / mod scripts from ${sd_path}"
-      echo "  [DRY-RUN] Would copy restore_stock_ceshi.ini -> ${sd_path}/ceshi.ini (rtsp=0, onvif=0)"
-    else
-      rm -f "${sd_path}/ceshi.ini" "${sd_path}/factory_test.ini"
-      cp "${target_dir}/restore_stock_ceshi.ini" "${sd_path}/ceshi.ini"
-      echo "  ✅ Wrote stock-rollback ceshi.ini (rtsp=0, onvif=0) to ${sd_path}/ceshi.ini"
-    fi
-  else
-    echo "  ℹ️  No --sd volume passed. To clean your 16GB SD card automatically, re-run with --sd /Volumes/<SD_NAME>."
-  fi
-
-  echo ""
-  echo "============================================================"
-  echo "  [3/3] MTD Flash Restore Safety Check & Factory Reset Guide"
+  echo "  [2/2] iCSee Stock MTD Flash Safety Check & Restore Guide"
   echo "============================================================"
   if [[ -d "${target_dir}/mtd_dumps" ]] && ls "${target_dir}/mtd_dumps"/*.bin >/dev/null 2>&1; then
     echo "  Found MTD partition dumps in backup."
@@ -328,24 +319,22 @@ cmd_restore() {
       if [[ "$dry_run" == "true" ]]; then
         echo "  [DRY-RUN] Would flash ${base} to camera ${cam_ip:-<IP>} via flashcp -v"
       else
-        echo "  Ready to flash ${base} via camera shell: flashcp -v /mnt/sd/cambuddy_stock_backup/${base} /dev/${base%%ro.bin}"
+        echo "  Ready to flash ${base} via camera shell: flashcp -v /mnt/sd/cambuddy_icsee_backup/${base} /dev/${base%%ro.bin}"
       fi
     done
   else
-    echo "  ✅ Stock SPI firmware was never overwritten (no MTD reflash needed)."
+    echo "  ✅ Stock iCSee SPI firmware was never modified (AVTalk/go2rtc are 100% LAN protocol — zero flash writes)."
   fi
 
   echo ""
-  echo "Final Stock V380 Pro Restore Checklist:"
-  echo "  1. Eject the 16GB microSD card safely from your Mac."
-  echo "  2. Power off the V380 Pro, insert the SD card, power on for 2 minutes (applies rtsp=0/onvif=0)."
-  echo "  3. Power off, remove the SD card, delete ceshi.ini, and power on."
-  echo "  4. Hold the physical RESET pinhole button for 10 seconds until the voice says 'Restore factory settings'."
-  echo "  5. Re-pair in the official V380 Pro app — camera is 100% back to factory stock!"
+  echo "Final Stock iCSee Reset Checklist:"
+  echo "  1. Stop the local CamBuddy bridge on your Mac."
+  echo "  2. (Optional) Hold the physical RESET button on the iCSee camera for 10 seconds until it announces factory reset."
+  echo "  3. Re-pair in the official iCSee app — camera is 100% back to factory stock!"
 }
 
 cmd_ch341a_backup() {
-  local name="${1:-stock_spi_$(date +%Y%m%d_%H%M%S)}"
+  local name="${1:-icsee_spi_$(date +%Y%m%d_%H%M%S)}"
   local out_dir="${BACKUP_ROOT}/${name}_ch341a"
   mkdir -p "${out_dir}"
   if ! command -v flashrom >/dev/null 2>&1; then

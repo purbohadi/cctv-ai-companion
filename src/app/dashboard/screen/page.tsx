@@ -12,8 +12,7 @@ const AVATAR_STORAGE_KEY = "cambuddy.avatar.config.v1";
 
 /**
  * Clean, chrome-free 240x320 LCD broadcast view synced in real time with the main dashboard.
- * Point macOS OBS Virtual Camera or a window capture straight at this popout to mirror
- * your live animated talking companion onto the V380 Pro video-call screen.
+ * Use directly for Mac window capture or alongside the native iCSee DVRIP AVTalk streamer.
  */
 export default function CompanionLcdPopoutPage() {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);

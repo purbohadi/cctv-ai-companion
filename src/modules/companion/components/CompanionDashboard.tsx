@@ -348,7 +348,7 @@ export function CompanionDashboard({
             toast.success("Camera eye live — companion can see now!");
         } catch {
             toast.error(
-                "Could not access browser webcam. You can still test chat or connect your V380 Pro bridge.",
+                "Could not access browser webcam. You can still test chat or connect your iCSee Mac bridge.",
             );
         }
     };
@@ -625,7 +625,7 @@ export function CompanionDashboard({
                                 CamBuddy Studio
                             </h1>
                             <p className="text-[11px] text-slate-500">
-                                V380 Pro / iCSee Screen CCTV → AI Companion
+                                iCSee Screen CCTV (DVRIP AVTalk) → AI Companion
                             </p>
                         </div>
                     </div>
@@ -649,7 +649,7 @@ export function CompanionDashboard({
                                 },
                                 {
                                     id: "hardware",
-                                    label: "V380 Pro & Mac",
+                                    label: "iCSee & Mac",
                                     icon: Settings2,
                                 },
                                 {
@@ -717,7 +717,7 @@ export function CompanionDashboard({
                                     <div>
                                         <h2 className="text-sm font-semibold text-slate-900">
                                             {activeDevice?.name ||
-                                                "V380 Pro Companion"}
+                                                "iCSee Companion"}
                                         </h2>
                                         <p className="text-[11px] text-slate-500">
                                             1:1 Live Copy •{" "}
@@ -862,7 +862,7 @@ export function CompanionDashboard({
                                                         : "text-slate-500"
                                                 }`}
                                             >
-                                                V380 Pro
+                                                iCSee CCTV
                                             </button>
                                         </div>
                                     </div>
@@ -902,27 +902,22 @@ export function CompanionDashboard({
                                                 activeDevice ? (
                                                     /* biome-ignore lint/performance/noImgElement: MJPEG live CCTV stream */
                                                     <img
-                                                        src={`${activeDevice.v380DecoderUrl.replace(/\/$/, "")}/mjpeg`}
-                                                        alt="V380 Pro live feed"
+                                                        src={`${activeDevice.go2rtcUrl.replace(/\/$/, "")}/api/stream.mjpeg?src=${encodeURIComponent(activeDevice.go2rtcStream)}`}
+                                                        alt="iCSee live feed"
                                                         className="h-full w-full object-cover"
                                                     />
                                                 ) : (
                                                     <div className="space-y-1.5">
                                                         <p className="text-xs font-medium text-white">
-                                                            V380 Pro Stream
-                                                            Standby
+                                                            iCSee Stream Standby
                                                         </p>
                                                         <p className="text-[11px] text-slate-400">
                                                             Start{" "}
-                                                            <code>
-                                                                V380Decoder
-                                                            </code>{" "}
-                                                            or{" "}
                                                             <code>go2rtc</code>{" "}
+                                                            &amp; the Mac bridge
                                                             in the{" "}
                                                             <strong>
-                                                                V380 Pro &amp;
-                                                                Mac
+                                                                iCSee &amp; Mac
                                                             </strong>{" "}
                                                             tab.
                                                         </p>

@@ -30,7 +30,7 @@ export function AuthCompanionShowcase() {
         <div className="flex flex-col items-center justify-center rounded-3xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50 p-6 shadow-xs lg:p-8">
             <div className="mb-2 text-center">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-700">
-                    V380 Pro &amp; iCSee Screen CCTV
+                    iCSee Screen CCTV (DVRIP AVTalk)
                 </span>
                 <h2 className="mt-3 text-xl font-bold tracking-tight text-slate-900">
                     Turn your screen CCTV into a talking AI companion
