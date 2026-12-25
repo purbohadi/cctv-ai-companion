@@ -23,21 +23,30 @@ async function getAuth() {
     const { env } = await getCloudflareContext();
     const db = await getDb();
 
+    const hasGoogleOAuth = Boolean(
+        env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET,
+    );
+
     cachedAuth = betterAuth({
         secret: env.BETTER_AUTH_SECRET,
+        baseURL: env.BETTER_AUTH_URL || "http://localhost:3000",
         database: drizzleAdapter(db, {
             provider: "sqlite",
         }),
         emailAndPassword: {
             enabled: true,
         },
-        socialProviders: {
-            google: {
-                enabled: true,
-                clientId: env.GOOGLE_CLIENT_ID!,
-                clientSecret: env.GOOGLE_CLIENT_SECRET!,
-            },
-        },
+        ...(hasGoogleOAuth
+            ? {
+                  socialProviders: {
+                      google: {
+                          enabled: true,
+                          clientId: env.GOOGLE_CLIENT_ID!,
+                          clientSecret: env.GOOGLE_CLIENT_SECRET!,
+                      },
+                  },
+              }
+            : {}),
         plugins: [nextCookies()],
     });
 

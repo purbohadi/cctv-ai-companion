@@ -44,3 +44,9 @@ next-env.d.ts
 !.dev.vars.example
 .env*
 !.env.example
+
+# Python bridge artifacts
+__pycache__/
+*.pyc
+bridge/.venv/
+bridge/backups/

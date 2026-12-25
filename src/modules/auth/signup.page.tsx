@@ -1,21 +1,27 @@
-import { GalleryVerticalEnd } from "lucide-react";
-
+import { Radio } from "lucide-react";
+import Link from "next/link";
+import { AuthCompanionShowcase } from "./components/auth-companion-showcase";
 import { SignupForm } from "./components/signup-form";
 
-export default function SignUpPage() {
+export default function SignupPage() {
     return (
-        <div className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
-            <div className="flex w-full max-w-sm flex-col gap-6">
-                <a
-                    href="#"
-                    className="flex items-center gap-2 self-center font-medium"
-                >
-                    <div className="bg-primary text-primary-foreground flex size-6 items-center justify-center rounded-md">
-                        <GalleryVerticalEnd className="size-4" />
-                    </div>
-                    Acme Inc.
-                </a>
-                <SignupForm />
+        <div className="flex min-h-svh flex-col items-center justify-center bg-[#f6f7f9] p-4 sm:p-8">
+            <div className="grid w-full max-w-4xl items-center gap-6 lg:grid-cols-12">
+                <div className="hidden lg:col-span-6 lg:block">
+                    <AuthCompanionShowcase />
+                </div>
+                <div className="flex flex-col gap-5 lg:col-span-6">
+                    <Link
+                        href="/"
+                        className="flex items-center gap-2.5 self-center font-semibold text-slate-900 lg:self-start"
+                    >
+                        <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white">
+                            <Radio className="h-4 w-4" />
+                        </div>
+                        <span>CamBuddy — CCTV AI Companion</span>
+                    </Link>
+                    <SignupForm />
+                </div>
             </div>
         </div>
     );
