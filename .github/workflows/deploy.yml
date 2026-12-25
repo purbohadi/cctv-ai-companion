@@ -5,24 +5,24 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 env:
-  NODE_VERSION: '20'
-  PNPM_VERSION: '8'
+  NODE_VERSION: '22'
+  PNPM_VERSION: '10'
 
 jobs:
-  # Deploy preview for pull requests
-  deploy-preview:
-    name: Deploy Preview
+  # Validate TypeScript and OpenNext Cloudflare Worker build on pull requests
+  verify-pr:
+    name: Verify Build (PR)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    environment: preview
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v2
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
@@ -32,81 +32,32 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
 
-      - name: Cache OpenNext build
-        uses: actions/cache@v4
-        with:
-          path: |
-            .next/cache
-            .open-next
-          key: ${{ runner.os }}-opennext-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('**/*.[jt]s', '**/*.[jt]sx', '**/*.ts', '**/*.tsx') }}
-          restore-keys: |
-            ${{ runner.os }}-opennext-${{ hashFiles('pnpm-lock.yaml') }}-
-
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
 
-      - name: Build application
-        run: pnpm run preview:cf
-        env:
-          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-
-      - name: Verify build output
+      - name: Typecheck and build Cloudflare Worker
         run: |
-          echo "Checking build output..."
-          ls -la .open-next/ || echo "No .open-next directory found"
-          ls -la .next/ || echo "No .next directory found"
-          echo "Build verification complete"
-
-      - name: Run database migrations (Preview)
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          environment: preview
-          command: d1 migrations apply next-cf-app --env preview
-
-      - name: Deploy to Preview
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          environment: preview
-          secrets: |
-            BETTER_AUTH_SECRET
-            GOOGLE_CLIENT_ID
-            GOOGLE_CLIENT_SECRET
-            CLOUDFLARE_R2_URL
+          npx tsc --noEmit
+          pnpm run build:cf
         env:
-          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET || 'ci-build-placeholder-secret-32chars' }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          CLOUDFLARE_R2_URL: ${{ secrets.CLOUDFLARE_R2_URL }}
 
-      - name: Comment PR with preview URL
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: '🚀 Preview deployed! Check it out at: https://next-cf-app-preview.effendi-official.workers.dev'
-            })
+      - name: Verify OpenNext output
+        run: test -f .open-next/worker.js
 
-  # Deploy to production (main branch)
+  # Deploy to production on push to main or manual workflow_dispatch
   deploy-production:
     name: Deploy Production
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    environment: production
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v2
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
@@ -126,68 +77,99 @@ jobs:
             ${{ runner.os }}-nextjs-${{ hashFiles('pnpm-lock.yaml') }}-
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
 
-      - name: Build application
-        run: pnpm run build:cf
+      - name: Validate Cloudflare credentials and D1 config
+        id: d1_config
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secrets."
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_D1_DATABASE_ID:-}" ]; then
+            echo "::error::Missing CLOUDFLARE_D1_DATABASE_ID (set it under Settings -> Secrets and variables -> Actions as a secret or variable)."
+            exit 1
+          fi
+          DB_NAME="${CLOUDFLARE_D1_DATABASE_NAME:-next-cf-app}"
+          echo "database_name=${DB_NAME}" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("fs");
+            const dbId = process.env.CLOUDFLARE_D1_DATABASE_ID.trim();
+            const dbName = (process.env.CLOUDFLARE_D1_DATABASE_NAME || "next-cf-app").trim();
+            let content = fs.readFileSync("wrangler.jsonc", "utf8");
+            content = content.replace(/"database_id"\s*:\s*"[^"]*"/, `"database_id": "${dbId}"`);
+            content = content.replace(/"database_name"\s*:\s*"[^"]*"/, `"database_name": "${dbName}"`);
+            fs.writeFileSync("wrangler.jsonc", content);
+            console.log(`Configured wrangler.jsonc with D1 database_name="${dbName}"`);
+          '
         env:
-          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID || vars.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || vars.CLOUDFLARE_D1_DATABASE_NAME }}
+
+      - name: Typecheck and build Cloudflare Worker
+        run: |
+          npx tsc --noEmit
+          pnpm run build:cf
+        env:
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET || 'ci-build-placeholder-secret-32chars' }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
 
-      - name: Generate backup filename
-        id: backup
+      - name: Backup remote D1 database (best-effort)
+        continue-on-error: true
         run: |
           timestamp=$(date +%Y%m%d_%H%M%S)
-          echo "filename=backup_prod_${timestamp}.sql" >> $GITHUB_OUTPUT
-
-      - name: Backup production database
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: d1 export next-cf-app --output ${{ steps.backup.outputs.filename }}
-
-      - name: Run database migrations (Production)
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: d1 migrations apply next-cf-app
-
-      - name: Deploy to Production
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          secrets: |
-            BETTER_AUTH_SECRET
-            GOOGLE_CLIENT_ID
-            GOOGLE_CLIENT_SECRET
-            CLOUDFLARE_R2_URL
+          npx wrangler d1 export "${{ steps.d1_config.outputs.database_name }}" --remote --output "backup_prod_${timestamp}.sql"
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Apply remote D1 database migrations
+        run: npx wrangler d1 migrations apply "${{ steps.d1_config.outputs.database_name }}" --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy Worker to Cloudflare
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Sync configured Worker secrets
+        run: |
+          node -e '
+            const keys = [
+              "BETTER_AUTH_SECRET",
+              "BETTER_AUTH_URL",
+              "GOOGLE_CLIENT_ID",
+              "GOOGLE_CLIENT_SECRET",
+              "CLOUDFLARE_R2_URL"
+            ];
+            const payload = {};
+            for (const k of keys) {
+              if (process.env[k] && process.env[k].trim() !== "") {
+                payload[k] = process.env[k];
+              }
+            }
+            if (Object.keys(payload).length > 0) {
+              require("fs").writeFileSync("/tmp/cf-secrets.json", JSON.stringify(payload));
+              console.log("Syncing secrets:", Object.keys(payload).join(", "));
+            } else {
+              console.log("No optional Worker secrets provided; skipping secret bulk upload.");
+            }
+          '
+          if [ -f /tmp/cf-secrets.json ]; then
+            npx wrangler secret bulk /tmp/cf-secrets.json
+            rm -f /tmp/cf-secrets.json
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          BETTER_AUTH_URL: ${{ secrets.BETTER_AUTH_URL }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           CLOUDFLARE_R2_URL: ${{ secrets.CLOUDFLARE_R2_URL }}
-
-      - name: Wait for deployment
-        run: sleep 10
-
-      - name: Post-deployment verification
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: --version
-
-
-  # Cleanup job
-  cleanup:
-    name: Cleanup
-    runs-on: ubuntu-latest
-    needs: [deploy-production, deploy-preview]
-    if: always()
-    steps:
-      - name: Cleanup artifacts
-        run: echo "Cleaning up temporary files and caches..."
