@@ -79,6 +79,35 @@ jobs:
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile --config.dangerouslyAllowAllBuilds=true
 
+      - name: Validate Cloudflare credentials and D1 config
+        id: d1_config
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secrets."
+            exit 1
+          fi
+          if [ -z "${CLOUDFLARE_D1_DATABASE_ID:-}" ]; then
+            echo "::error::Missing CLOUDFLARE_D1_DATABASE_ID (set it under Settings -> Secrets and variables -> Actions as a secret or variable)."
+            exit 1
+          fi
+          DB_NAME="${CLOUDFLARE_D1_DATABASE_NAME:-next-cf-app}"
+          echo "database_name=${DB_NAME}" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs = require("fs");
+            const dbId = process.env.CLOUDFLARE_D1_DATABASE_ID.trim();
+            const dbName = (process.env.CLOUDFLARE_D1_DATABASE_NAME || "next-cf-app").trim();
+            let content = fs.readFileSync("wrangler.jsonc", "utf8");
+            content = content.replace(/"database_id"\s*:\s*"[^"]*"/, `"database_id": "${dbId}"`);
+            content = content.replace(/"database_name"\s*:\s*"[^"]*"/, `"database_name": "${dbName}"`);
+            fs.writeFileSync("wrangler.jsonc", content);
+            console.log(`Configured wrangler.jsonc with D1 database_name="${dbName}"`);
+          '
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID || vars.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_D1_DATABASE_NAME: ${{ secrets.CLOUDFLARE_D1_DATABASE_NAME || vars.CLOUDFLARE_D1_DATABASE_NAME }}
+
       - name: Typecheck and build Cloudflare Worker
         run: |
           npx tsc --noEmit
@@ -88,27 +117,17 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
 
-      - name: Validate Cloudflare credentials
-        run: |
-          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secrets."
-            exit 1
-          fi
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
       - name: Backup remote D1 database (best-effort)
         continue-on-error: true
         run: |
           timestamp=$(date +%Y%m%d_%H%M%S)
-          npx wrangler d1 export next-cf-app --remote --output "backup_prod_${timestamp}.sql"
+          npx wrangler d1 export "${{ steps.d1_config.outputs.database_name }}" --remote --output "backup_prod_${timestamp}.sql"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Apply remote D1 database migrations
-        run: npx wrangler d1 migrations apply next-cf-app --remote
+        run: npx wrangler d1 migrations apply "${{ steps.d1_config.outputs.database_name }}" --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

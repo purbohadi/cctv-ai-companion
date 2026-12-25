@@ -19,7 +19,8 @@
         {
             "binding": "next_cf_app",
             "database_name": "next-cf-app",
-            "database_id": "757a32d1-5779-4f09-bcf3-b268013395d4",
+            // Replaced automatically in GitHub Actions using CLOUDFLARE_D1_DATABASE_ID secret/variable
+            "database_id": "00000000-0000-0000-0000-000000000000",
             "migrations_dir": "./src/drizzle"
         }
     ],
