@@ -1,26 +1,30 @@
-# CamBuddy Local Mac Bridge (V380 Pro + iCSee + go2rtc)
+# CamBuddy Local Mac Bridge (iCSee / Xiongmai DVRIP AVTalk + go2rtc)
 
-This folder runs on your **Mac** on the same Wi-Fi network as your screen-equipped CCTV camera, connecting your physical camera to the Better Auth Next.js Dashboard.
+This folder runs on your **Mac** on the same Wi-Fi network as your **iCSee** screen-equipped CCTV camera, connecting it directly to your deployed Better Auth Dashboard.
 
-## Hardware FAQ (V380 Pro + 16GB microSD + Mac + USB Cable)
+## Hardware FAQ (iCSee + 16GB microSD + Mac + USB Cable)
 
-1. **USB cable connected to Mac:** On V380 Pro video-call cameras, the USB port is **5V power only** — it does not expose a USB webcam or mass-storage interface. All camera control and media happen over **Wi-Fi / LAN**.
-2. **16GB microSD card:** 16GB formatted as **FAT32 (`MS-DOS FAT`)** is the ideal size. Copy `ceshi.ini` to the root of the SD card using a Mac card reader, boot the camera for 3–5 minutes, then power off and delete `ceshi.ini` to unlock local RTSP (`rtsp://admin:pass@IP:554/live/ch00_0`) + ONVIF (`8899`) on supported V380 Pro firmware.
-3. **Firmware safety:** Update firmware **only** inside the official **V380 Pro** mobile app. Never flash generic third-party `.bin` firmware onto a screen-equipped V380 Pro, because SPI LCD panel drivers vary by SoC and mismatched firmware can brick the display.
+1. **USB cable connected to Mac:** Provides **5V power only**. Pair the camera to your home Wi-Fi using the **iCSee** app on the same Wi-Fi as your Mac.
+2. **Direct AVTalk over LAN (TCP `34567`):** iCSee / Xiongmai cameras expose **DVRIP on port `34567`** natively on LAN — no SD card hack (`ceshi.ini`) is needed! Using the hardware-verified **AVTalk** protocol (`dvrip_avtalk.py` + `avatar_streamer.py`), your Mac encodes the live animated `240×320` companion avatar as H.265 and streams both video (`0xFC`/`0xFD`) and `8 kHz` G.711 A-law speech (`0xFA`) straight to the camera's built-in LCD and speaker.
+3. **16GB microSD card & stock firmware safety:** Format your 16GB card as **MS-DOS (FAT32)** for local recordings and automated backup dumps. CamBuddy **never writes to your camera's SPI flash** — keep stock iCSee firmware and update only inside the official **iCSee** app.
 
 ## Ready-to-Use GitHub Stack Integrated
 
-- **[PyanSofyan/V380Decoder](https://github.com/PyanSofyan/V380Decoder)** — Decodes newer encrypted V380 Pro streams and exposes RTSP (`:8554/live`), MJPEG (`:8080/mjpeg`), Snapshots (`:8080/snapshot`), ONVIF, and PTZ REST API.
-- **[cimplesid/v380-mac](https://github.com/cimplesid/v380-mac)** — Native macOS OpenV380 app with live view, two-way talk, and PTZ for V380 Pro and iCSee cameras.
-- **[AlexxIT/go2rtc](https://github.com/AlexxIT/go2rtc)** — Ultra-low-latency WebRTC / MSE / RTSP / DVRIP relay (`docker compose up -d`).
-- **[voidnullvalue/Icsee-android](https://github.com/voidnullvalue/Icsee-android)** — Hardware-verified DVRIP AVTalk specification ported into `dvrip_avtalk.py` for cameras that expose TCP port `34567`.
+- **[voidnullvalue/Icsee-android](https://github.com/voidnullvalue/Icsee-android)** — Hardware-verified iCSee DVRIP + AVTalk specification (`240×320` H.265 screen + G.711 A-law speaker + PTZ) ported into `dvrip_avtalk.py` & `avatar_streamer.py`.
+- **[AlexxIT/go2rtc](https://github.com/AlexxIT/go2rtc)** — Native `dvrip://` live video + two-way audio relay (`docker compose up -d`).
+- **[dbuezas/icsee-ptz](https://github.com/dbuezas/icsee-ptz)** — iCSee/Xiongmai LAN discovery, Sofia password hash, and Wi-Fi QR setup.
+- **[OpenIPC/python-dvr](https://github.com/OpenIPC/python-dvr)** — Xiongmai DVRIP config & device inspection reference.
 
 ## Quick Start on macOS
 
 ```bash
+brew install ffmpeg   # Needed for 240x320 H.265 AVTalk encoding
 cd bridge
-chmod +x mac-setup.sh
+chmod +x mac-setup.sh firmware_backup_restore.sh
+
+# 1. Backup your iCSee stock SystemInfo + baseline first
+./firmware_backup_restore.sh backup --ip <CAMERA_IP> --user admin --pass "<PASSWORD>"
+
+# 2. Start the live iCSee AVTalk Bridge on http://localhost:8765
 ./mac-setup.sh
 ```
-
-To mirror your live animated companion face onto the V380 Pro screen during a video call from your Mac, click **240×320 Popout** in the dashboard (`/dashboard/screen`) and capture it with **OBS Virtual Camera** (or stream natively via `dvrip_avtalk.py` if your camera exposes port `34567`).

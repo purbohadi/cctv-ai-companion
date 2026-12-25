@@ -1,21 +1,22 @@
 """
-Hardware-verified DVRIP + AVTalk + PTZ client for iCSee / Xiongmai screen cameras.
+Hardware-verified DVRIP + AVTalk + PTZ + SystemInfo client for iCSee / Xiongmai screen cameras.
 Protocol specification faithfully ported from:
   - voidnullvalue/Icsee-android (AVTALK.md, AvTalkClient.kt, AvTalkFrameEncoder.kt, SofiaHash.kt)
   - @jericjan reverse-engineered AVTalk reference (Issue #6)
 
 Sends 240x320 H.265/HEVC Annex-B frames (0xFC keyframes / 0xFD inter-frames) and
-8 kHz G.711 A-law 320-byte audio frames (0xFA) directly to compatible screen cameras
+8 kHz G.711 A-law 320-byte audio frames (0xFA) directly to compatible iCSee screen cameras
 over TCP port 34567.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
-import audioop
 import hashlib
 import json
 import struct
+import sys
 import time
 from dataclasses import dataclass
 
@@ -25,6 +26,8 @@ DVRIP_HEADER_LEN = 20
 MSG_LOGIN_REQ = 1000
 MSG_LOGIN_RESP = 1001
 MSG_KEEPALIVE = 1006
+MSG_SYSINFO_REQ = 1020
+MSG_SYSINFO_RESP = 1021
 MSG_DECODER_QUERY = 1360
 MSG_DECODER_RESP = 1361
 MSG_PTZ_CONTROL = 1400
@@ -46,6 +49,42 @@ def sofia_hash(password: str) -> str:
     for i in range(8):
         out.append(SOFIA_CHARS[(digest[2 * i] + digest[2 * i + 1]) % 62])
     return "".join(out)
+
+
+def _linear_to_alaw_sample(sample: int) -> int:
+    """Pure-Python G.711 A-law encoder (works on Python 3.12 and 3.13+ without audioop)."""
+    if sample >= 0:
+        sign = 0x80
+    else:
+        sign = 0x00
+        sample = -sample
+    if sample > 32767:
+        sample = 32767
+    if sample >= 256:
+        exponent = 7
+        mask = 0x4000
+        while exponent > 1 and not (sample & mask):
+            exponent -= 1
+            mask >>= 1
+        mantissa = (sample >> (exponent + 3)) & 0x0F
+        alaw = sign | (exponent << 4) | mantissa
+    else:
+        alaw = sign | (sample >> 4)
+    return alaw ^ 0x55
+
+
+def pcm16_8k_to_alaw_chunks(pcm16_8k: bytes) -> list[bytes]:
+    """Convert 16-bit mono 8kHz little-endian PCM into 320-byte (40ms) G.711 A-law chunks."""
+    count = len(pcm16_8k) // 2
+    samples = struct.unpack(f"<{count}h", pcm16_8k[: count * 2])
+    alaw = bytes(_linear_to_alaw_sample(s) for s in samples)
+    chunks = []
+    for i in range(0, len(alaw), 320):
+        chunk = alaw[i : i + 320]
+        if len(chunk) < 320:
+            chunk = chunk.ljust(320, b"\xd5")
+        chunks.append(chunk)
+    return chunks
 
 
 def encode_dvrip_frame(
@@ -135,18 +174,6 @@ def wrap_alaw_chunk(alaw_320: bytes, profile: AvTalkProfile) -> bytes:
     return hdr + alaw_320
 
 
-def pcm16_8k_to_alaw_chunks(pcm16_8k: bytes) -> list[bytes]:
-    """Convert 16-bit mono 8kHz PCM into 320-byte (40ms) G.711 A-law chunks."""
-    alaw = audioop.lin2alaw(pcm16_8k, 2)
-    chunks = []
-    for i in range(0, len(alaw), 320):
-        chunk = alaw[i : i + 320]
-        if len(chunk) < 320:
-            chunk = chunk.ljust(320, b"\xd5")
-        chunks.append(chunk)
-    return chunks
-
-
 class DvripAvTalkClient:
     """Three-socket DVRIP AVTalk session (Control + OPMonitor + Media Uplink)."""
 
@@ -169,6 +196,8 @@ class DvripAvTalkClient:
         self._mon: tuple[asyncio.StreamReader, asyncio.StreamWriter] | None = None
         self._media: tuple[asyncio.StreamReader, asyncio.StreamWriter] | None = None
         self._keepalive_task: asyncio.Task | None = None
+        self._drain_task: asyncio.Task | None = None
+        self._media_lock = asyncio.Lock()
 
     def _sid10(self) -> str:
         return f"0x{self.session_id:010x}"
@@ -220,7 +249,7 @@ class DvripAvTalkClient:
         if not self.session_id and "SessionID" in login_resp:
             self.session_id = int(str(login_resp["SessionID"]), 16)
 
-        # OPMonitor Claim+Start (seq=24)
+        # OPMonitor Claim+Start (seq=24) — required by tested iCSee AVTalk cameras
         self._mon = await asyncio.open_connection(self.host, self.port)
         await self._request(
             self._mon,
@@ -242,6 +271,8 @@ class DvripAvTalkClient:
             },
             seq_override=24,
         )
+        # Drain incoming OPMonitor media frames so TCP receive window stays open
+        self._drain_task = asyncio.create_task(self._drain_monitor())
 
         # AVTalk Media Claim (seq=24)
         self._media = await asyncio.open_connection(self.host, self.port)
@@ -302,6 +333,16 @@ class DvripAvTalkClient:
         )
         self._keepalive_task = asyncio.create_task(self._keepalive_loop())
 
+    async def _drain_monitor(self) -> None:
+        while self._mon:
+            try:
+                reader, _ = self._mon
+                data = await reader.read(8192)
+                if not data:
+                    break
+            except Exception:
+                break
+
     async def _keepalive_loop(self) -> None:
         while self._ctrl:
             try:
@@ -325,24 +366,30 @@ class DvripAvTalkClient:
             await asyncio.sleep(2.0)
 
     async def send_alaw_audio(self, alaw_320: bytes) -> None:
-        if not self._media:
-            raise RuntimeError("AVTalk media socket not connected")
-        _, writer = self._media
-        payload = wrap_alaw_chunk(alaw_320, self.profile)
-        writer.write(encode_dvrip_frame(self.session_id, 0, MSG_AVTALK_MEDIA, payload))
-        await writer.drain()
+        async with self._media_lock:
+            if not self._media:
+                raise RuntimeError("AVTalk media socket not connected")
+            _, writer = self._media
+            payload = wrap_alaw_chunk(alaw_320, self.profile)
+            writer.write(
+                encode_dvrip_frame(self.session_id, 0, MSG_AVTALK_MEDIA, payload)
+            )
+            await writer.drain()
 
     async def send_h265_frame(self, annex_b: bytes, is_keyframe: bool) -> None:
-        if not self._media:
-            raise RuntimeError("AVTalk media socket not connected")
-        _, writer = self._media
-        payload = (
-            wrap_h265_keyframe(annex_b, self.profile)
-            if is_keyframe
-            else wrap_h265_interframe(annex_b)
-        )
-        writer.write(encode_dvrip_frame(self.session_id, 0, MSG_AVTALK_MEDIA, payload))
-        await writer.drain()
+        async with self._media_lock:
+            if not self._media:
+                raise RuntimeError("AVTalk media socket not connected")
+            _, writer = self._media
+            payload = (
+                wrap_h265_keyframe(annex_b, self.profile)
+                if is_keyframe
+                else wrap_h265_interframe(annex_b)
+            )
+            writer.write(
+                encode_dvrip_frame(self.session_id, 0, MSG_AVTALK_MEDIA, payload)
+            )
+            await writer.drain()
 
     async def send_ptz(self, direction: str, step: int = 5) -> None:
         """Send OPPTZControl command (DirectionLeft/Right/Up/Down or stop)."""
@@ -354,7 +401,7 @@ class DvripAvTalkClient:
             "up": "DirectionUp",
             "down": "DirectionDown",
         }
-        is_stop = direction == "stop" or direction == "center"
+        is_stop = direction in {"stop", "center"}
         cmd = "DirectionUp" if is_stop else cmd_map.get(direction, "DirectionUp")
         preset = -1 if is_stop else 0
         body = {
@@ -382,10 +429,118 @@ class DvripAvTalkClient:
         await writer.drain()
 
     async def close(self) -> None:
-        if self._keepalive_task:
-            self._keepalive_task.cancel()
+        if self._ctrl and self.session_id:
+            try:
+                await self._request(
+                    self._ctrl,
+                    MSG_AVTALK_CTRL_REQ,
+                    MSG_AVTALK_CTRL_RESP,
+                    {
+                        "Name": "AVTalk",
+                        "SessionID": self._sid8(),
+                        "AVTalk": {
+                            "Action": "Stop",
+                            "Channel": self.profile.channel,
+                            "ProType": self.profile.pro_type,
+                            "UseExt": self.profile.use_ext,
+                            "mediatype": self.profile.media_type,
+                            "Video": {
+                                "Enc": "H265",
+                                "W": self.profile.width,
+                                "H": self.profile.height,
+                                "FPS": self.profile.fps,
+                            },
+                            "Audio": {
+                                "Enc": "g711a",
+                                "SB": 16,
+                                "SR": self.profile.sample_rate,
+                            },
+                        },
+                    },
+                )
+            except Exception:
+                pass
+        for task in (self._keepalive_task, self._drain_task):
+            if task:
+                task.cancel()
         for conn in (self._media, self._mon, self._ctrl):
             if conn:
                 _, writer = conn
                 writer.close()
         self._media = self._mon = self._ctrl = None
+
+
+async def fetch_system_info(
+    host: str, port: int = 34567, username: str = "admin", password: str = ""
+) -> dict:
+    """Query iCSee/Xiongmai SystemInfo (firmware version, SoC hardware ID, serial number)."""
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(host, port), timeout=4.0
+    )
+    try:
+        login_payload = (
+            json.dumps(
+                {
+                    "EncryptType": "MD5",
+                    "LoginType": "DVRIP-Web",
+                    "PassWord": sofia_hash(password),
+                    "UserName": username,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            + b"\x00"
+        )
+        writer.write(encode_dvrip_frame(0, 1, MSG_LOGIN_REQ, login_payload))
+        await writer.drain()
+
+        sid, _seq, msg_id, rpayload = await asyncio.wait_for(
+            read_dvrip_frame(reader), timeout=5.0
+        )
+        login_json = json.loads(
+            rpayload.rstrip(b"\x00\n\r ").decode("utf-8", errors="ignore")
+        )
+        if msg_id != MSG_LOGIN_RESP or login_json.get("Ret") != 100:
+            raise RuntimeError(f"DVRIP login rejected: {login_json}")
+        if not sid and "SessionID" in login_json:
+            sid = int(str(login_json["SessionID"]), 16)
+
+        info_payload = (
+            json.dumps(
+                {"Name": "SystemInfo", "SessionID": f"0x{sid:08x}"},
+                separators=(",", ":"),
+            ).encode("utf-8")
+            + b"\x00"
+        )
+        writer.write(encode_dvrip_frame(sid, 2, MSG_SYSINFO_REQ, info_payload))
+        await writer.drain()
+
+        while True:
+            _s2, _q2, rmsg, ipayload = await asyncio.wait_for(
+                read_dvrip_frame(reader), timeout=5.0
+            )
+            if rmsg == MSG_SYSINFO_RESP:
+                return json.loads(
+                    ipayload.rstrip(b"\x00\n\r ").decode("utf-8", errors="ignore")
+                )
+    finally:
+        writer.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="iCSee DVRIP SystemInfo & PTZ helper")
+    parser.add_argument("--sysinfo", action="store_true")
+    parser.add_argument("--ip", required=True)
+    parser.add_argument("--port", type=int, default=34567)
+    parser.add_argument("--user", default="admin")
+    parser.add_argument("--password", default="")
+    args = parser.parse_args()
+
+    if args.sysinfo:
+        try:
+            info = asyncio.run(
+                fetch_system_info(args.ip, args.port, args.user, args.password)
+            )
+            print(json.dumps(info, indent=2))
+        except Exception as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            sys.exit(1)

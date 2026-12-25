@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-    title: "CamBuddy — CCTV AI Companion Studio",
+    title: "CamBuddy — iCSee CCTV AI Companion Studio",
     description:
-        "Turn your V380 Pro / iCSee screen CCTV camera into a talking AI companion that can see, hear, and speak with configurable AI model providers.",
+        "Turn your iCSee screen CCTV camera into a talking AI companion over DVRIP AVTalk with configurable AI model providers.",
 };
 
 export const dynamic = "force-dynamic";

@@ -42,22 +42,24 @@ export const cctvDevices = sqliteTable("cctv_devices", {
     name: text("name").notNull(),
     modelName: text("model_name")
         .notNull()
-        .default("V380 Pro 360° PTZ Video-Call Camera"),
-    protocol: text("protocol").notNull().default("v380_pro"), // v380_pro | dvrip_avtalk | rtsp_onvif | go2rtc_webrtc
+        .default("SMARTCOM iCSee 360° PTZ Video-Call"),
+    protocol: text("protocol").notNull().default("dvrip_avtalk"), // dvrip_avtalk | rtsp_onvif | go2rtc_webrtc
     v380DeviceId: text("v380_device_id").notNull().default(""),
     hostIp: text("host_ip").notNull().default("192.168.1.100"),
     dvripPort: integer("dvrip_port").notNull().default(34567),
     onvifPort: integer("onvif_port").notNull().default(8899),
     rtspPort: integer("rtsp_port").notNull().default(554),
-    rtspPath: text("rtsp_path").notNull().default("/live/ch00_0"),
+    rtspPath: text("rtsp_path")
+        .notNull()
+        .default("/user=admin&password=&channel=1&stream=0.sdp?"),
     username: text("username").notNull().default("admin"),
     password: text("password").notNull().default(""),
     v380DecoderUrl: text("v380_decoder_url")
         .notNull()
-        .default("http://localhost:8080"),
+        .default("http://localhost:1984"),
     bridgeUrl: text("bridge_url").notNull().default("http://localhost:8765"),
     go2rtcUrl: text("go2rtc_url").notNull().default("http://localhost:1984"),
-    go2rtcStream: text("go2rtc_stream").notNull().default("v380_companion"),
+    go2rtcStream: text("go2rtc_stream").notNull().default("icsee_companion"),
     screenWidth: integer("screen_width").notNull().default(240),
     screenHeight: integer("screen_height").notNull().default(320),
     screenFps: integer("screen_fps").notNull().default(10),

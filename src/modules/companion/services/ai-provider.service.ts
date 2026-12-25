@@ -77,10 +77,10 @@ function buildDemoReply(
         if (lower.includes("lihat") || lower.includes("kelihatan") || lower.includes("see")) {
             return hasImage
                 ? `Aku bisa lihat feed kameramu sekarang! (Mode Demo — tambahkan API key untuk ${providerLabel} di menu AI Providers supaya aku bisa menganalisis objek secara langsung.)`
-                : `Kamera sedang standby. Aktifkan Webcam Preview atau sambungkan V380 Pro Bridge supaya aku bisa melihat sekitarmu!`;
+                : `Kamera sedang standby. Aktifkan Webcam Preview atau sambungkan iCSee Mac Bridge supaya aku bisa melihat sekitarmu!`;
         }
         if (lower.includes("halo") || lower.includes("hai") || lower.includes("hi")) {
-            return `Halo! Aku siap jadi teman ngobrol di layar CCTV kamu. Saat ini berjalan di mode demo untuk ${providerLabel} — pasang API key atau Ollama lokal agar respons AI aktif penuh!`;
+            return `Halo! Aku siap jadi teman ngobrol di layar CCTV iCSee kamu. Saat ini berjalan di mode demo untuk ${providerLabel} — pasang API key atau Ollama lokal agar respons AI aktif penuh!`;
         }
         return `Aku dengar kamu bilang: "${userMessage}". ${
             hasImage ? "Frame kamera juga sudah ikut terkirim! " : ""
@@ -90,7 +90,7 @@ function buildDemoReply(
     if (lower.includes("see") || lower.includes("look")) {
         return hasImage
             ? `I received your live camera frame! Add your ${providerLabel} API key in AI Providers so I can analyze the real scene.`
-            : `My camera eye is currently standby. Turn on Browser Camera or connect your V380 Pro bridge so I can see!`;
+            : `My camera eye is currently standby. Turn on Browser Camera or connect your iCSee Mac bridge so I can see!`;
     }
     return `I heard: "${userMessage}". ${
         hasImage ? "I also captured a live snapshot from the camera. " : ""

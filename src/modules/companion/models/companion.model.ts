@@ -13,10 +13,10 @@ export const AI_PROVIDER_TYPES = [
 export type AiProviderType = (typeof AI_PROVIDER_TYPES)[number];
 
 export const CAMERA_PROTOCOLS = [
-    "v380_pro",
     "dvrip_avtalk",
-    "rtsp_onvif",
     "go2rtc_webrtc",
+    "rtsp_onvif",
+    "v380_pro",
 ] as const;
 
 export type CameraProtocol = (typeof CAMERA_PROTOCOLS)[number];
@@ -310,20 +310,22 @@ export const updateProviderSchema = createProviderSchema.partial();
 
 export const createDeviceSchema = z.object({
     name: z.string().min(1, "Device name is required").max(80),
-    modelName: z.string().default("V380 Pro 360° PTZ Video-Call Camera"),
-    protocol: z.enum(CAMERA_PROTOCOLS).default("v380_pro"),
+    modelName: z.string().default("SMARTCOM iCSee 360° PTZ Video-Call"),
+    protocol: z.enum(CAMERA_PROTOCOLS).default("dvrip_avtalk"),
     v380DeviceId: z.string().default(""),
     hostIp: z.string().min(1).default("192.168.1.100"),
     dvripPort: z.number().int().min(1).max(65535).default(34567),
     onvifPort: z.number().int().min(1).max(65535).default(8899),
     rtspPort: z.number().int().min(1).max(65535).default(554),
-    rtspPath: z.string().default("/live/ch00_0"),
+    rtspPath: z
+        .string()
+        .default("/user=admin&password=&channel=1&stream=0.sdp?"),
     username: z.string().default("admin"),
     password: z.string().default(""),
-    v380DecoderUrl: z.string().default("http://localhost:8080"),
+    v380DecoderUrl: z.string().default("http://localhost:1984"),
     bridgeUrl: z.string().default("http://localhost:8765"),
     go2rtcUrl: z.string().default("http://localhost:1984"),
-    go2rtcStream: z.string().default("v380_companion"),
+    go2rtcStream: z.string().default("icsee_companion"),
     screenWidth: z.number().int().min(120).max(1080).default(240),
     screenHeight: z.number().int().min(120).max(1080).default(320),
     screenFps: z.number().int().min(1).max(30).default(10),

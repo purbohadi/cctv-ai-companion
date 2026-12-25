@@ -3,7 +3,6 @@
 import {
     CheckCircle2,
     Copy,
-    Download,
     HardDriveDownload,
     Loader2,
     RefreshCw,
@@ -23,6 +22,8 @@ interface FirmwareBackupRecord {
     created_at?: string;
     camera_ip?: string;
     backup_mode?: string;
+    firmware_version?: string;
+    hardware_id?: string;
     mtd_partition_count?: number;
     bootloader_protected?: boolean;
     has_checksums?: boolean;
@@ -31,16 +32,17 @@ interface FirmwareBackupRecord {
 interface FirmwareSafetyPanelProps {
     cameraIp: string;
     bridgeUrl: string;
+    username?: string;
+    password?: string;
+    dvripPort?: number;
 }
-
-const STOCK_ROLLBACK_CESHI = `[CONST_PARAM]
-rtsp=0
-onvif=0
-`;
 
 export function FirmwareSafetyPanel({
     cameraIp,
     bridgeUrl,
+    username = "admin",
+    password = "",
+    dvripPort = 34567,
 }: FirmwareSafetyPanelProps) {
     const [sdVolume, setSdVolume] = useState("/Volumes/NO_NAME");
     const [backups, setBackups] = useState<FirmwareBackupRecord[]>([]);
@@ -61,7 +63,7 @@ export function FirmwareSafetyPanel({
             };
             setBackups(data.backups || []);
             toast.success(
-                `Loaded ${data.backups?.length ?? 0} verified stock backup(s)`,
+                `Loaded ${data.backups?.length ?? 0} verified iCSee stock backup(s)`,
             );
         } catch {
             toast.error(
@@ -81,6 +83,9 @@ export function FirmwareSafetyPanel({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     camera_ip: cameraIp,
+                    dvrip_port: dvripPort,
+                    camera_user: username,
+                    camera_pass: password,
                     sd_volume: sdVolume,
                 }),
             });
@@ -94,7 +99,9 @@ export function FirmwareSafetyPanel({
                 throw new Error(data.detail || "Backup failed");
             }
             if (data.log) setConsoleLog(data.log);
-            toast.success("Automated stock firmware backup completed & hashed!");
+            toast.success(
+                "Automated iCSee stock firmware backup completed & hashed!",
+            );
             await fetchBackups();
         } catch (err) {
             toast.error(
@@ -157,7 +164,7 @@ export function FirmwareSafetyPanel({
             toast.success(
                 dryRun
                     ? "Dry-run restore passed! Review log before restoring."
-                    : "Stock firmware & 16GB SD rollback applied safely!",
+                    : "Stock iCSee restore completed safely!",
             );
         } catch (err) {
             toast.error(
@@ -166,19 +173,6 @@ export function FirmwareSafetyPanel({
         } finally {
             setActiveActionId(null);
         }
-    };
-
-    const downloadStockRollbackIni = () => {
-        const blob = new Blob([STOCK_ROLLBACK_CESHI], {
-            type: "text/plain;charset=utf-8",
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "ceshi.ini";
-        a.click();
-        URL.revokeObjectURL(url);
-        toast.success("Downloaded stock-rollback ceshi.ini (rtsp=0, onvif=0)");
     };
 
     const copyCmd = async (label: string, cmd: string) => {
@@ -190,7 +184,7 @@ export function FirmwareSafetyPanel({
         }
     };
 
-    const backupCmd = `cd bridge && ./firmware_backup_restore.sh backup --ip ${cameraIp} --sd "${sdVolume}"`;
+    const backupCmd = `cd bridge && ./firmware_backup_restore.sh backup --ip ${cameraIp} --user ${username} --sd "${sdVolume}"`;
     const restoreCmd = `cd bridge && ./firmware_backup_restore.sh restore ./backups/<BACKUP_ID> --ip ${cameraIp} --sd "${sdVolume}" --dry-run`;
 
     return (
@@ -200,7 +194,7 @@ export function FirmwareSafetyPanel({
                     <div className="flex items-center gap-2">
                         <ShieldCheck className="h-4.5 w-4.5 text-emerald-600" />
                         <h3 className="text-sm font-semibold text-slate-900">
-                            Automated Stock CCTV Firmware Backup &amp; Restore
+                            Automated Stock iCSee Firmware Backup &amp; Restore
                             Flow
                         </h3>
                         <Badge
@@ -211,11 +205,12 @@ export function FirmwareSafetyPanel({
                         </Badge>
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
-                        Automatically fingerprints your V380 Pro / iCSee camera,
-                        dumps <code>/proc/mtd</code> flash partitions (when
-                        local shell is available) or snapshots your 16GB SD
-                        card, signs every file with <strong>SHA-256</strong>,
-                        and gives you a verified 1-click stock rollback.
+                        Queries your iCSee camera&apos;s live DVRIP{" "}
+                        <code>SystemInfo</code> (firmware version, SoC board ID,
+                        serial number over port <code>34567</code>), dumps{" "}
+                        <code>/proc/mtd</code> flash partitions when Telnet is
+                        open, signs every file with <strong>SHA-256</strong>,
+                        and supports verified 1-click stock rollback.
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -246,7 +241,7 @@ export function FirmwareSafetyPanel({
                         ) : (
                             <HardDriveDownload className="mr-1.5 h-3.5 w-3.5" />
                         )}
-                        Backup Stock Now
+                        Backup iCSee Stock Now
                     </Button>
                 </div>
             </div>
@@ -256,13 +251,13 @@ export function FirmwareSafetyPanel({
                 {[
                     {
                         step: "01",
-                        title: "Probe & Fingerprint",
-                        desc: "Checks ports 22/23/554/8899/8800/34567 and records stock baseline manifest.",
+                        title: "DVRIP SystemInfo",
+                        desc: "Logs into TCP 34567 to capture exact iCSee firmware version, SoC ID, and serial.",
                     },
                     {
                         step: "02",
-                        title: "Backup + SHA-256",
-                        desc: "Dumps MTD partitions (if Telnet open) + 16GB SD state with SHA256SUMS.txt.",
+                        title: "MTD & SD Backup",
+                        desc: "Dumps /proc/mtd flash partitions (if Telnet open) + SD state with SHA256SUMS.txt.",
                     },
                     {
                         step: "03",
@@ -272,7 +267,7 @@ export function FirmwareSafetyPanel({
                     {
                         step: "04",
                         title: "Restore Stock",
-                        desc: "Reverts SD ceshi.ini (rtsp=0), flashes verified partitions if modified, & resets.",
+                        desc: "Restores verified MTD partitions (if modified) or resets cleanly to stock iCSee.",
                     },
                 ].map((s) => (
                     <div
@@ -292,39 +287,26 @@ export function FirmwareSafetyPanel({
                 ))}
             </div>
 
-            {/* 16GB SD Volume Input + Quick Stock Rollback Download */}
-            <div className="grid gap-3 sm:grid-cols-12">
-                <div className="space-y-1 sm:col-span-7">
-                    <Label className="text-xs text-slate-600">
-                        Mounted 16GB microSD Path on Mac (optional for automatic
-                        SD snapshot/rollback)
-                    </Label>
-                    <Input
-                        value={sdVolume}
-                        onChange={(e) => setSdVolume(e.target.value)}
-                        placeholder="/Volumes/NO_NAME"
-                        className="h-8 font-mono text-xs"
-                    />
-                </div>
-                <div className="flex items-end sm:col-span-5">
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={downloadStockRollbackIni}
-                        className="h-8 w-full text-xs"
-                    >
-                        <Download className="mr-1.5 h-3.5 w-3.5" />
-                        Download Stock Rollback ceshi.ini (rtsp=0)
-                    </Button>
-                </div>
+            {/* 16GB SD Volume Input */}
+            <div className="space-y-1">
+                <Label className="text-xs text-slate-600">
+                    Mounted 16GB microSD Path on Mac (optional for SD snapshot /
+                    MTD backup copy)
+                </Label>
+                <Input
+                    value={sdVolume}
+                    onChange={(e) => setSdVolume(e.target.value)}
+                    placeholder="/Volumes/NO_NAME"
+                    className="h-8 max-w-md font-mono text-xs"
+                />
             </div>
 
             {/* Saved Backups List from Local Mac Bridge */}
             {backups.length > 0 && (
                 <div className="space-y-2">
                     <div className="text-xs font-semibold text-slate-700">
-                        Verified Stock Backups on Mac (<code>bridge/backups/</code>)
+                        Verified iCSee Backups on Mac (
+                        <code>bridge/backups/</code>)
                     </div>
                     <div className="space-y-2">
                         {backups.map((b) => (
@@ -333,7 +315,7 @@ export function FirmwareSafetyPanel({
                                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5"
                             >
                                 <div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
                                         <span className="font-mono text-xs font-semibold text-slate-900">
                                             {b.backup_id}
                                         </span>
@@ -341,7 +323,7 @@ export function FirmwareSafetyPanel({
                                             variant="outline"
                                             className="text-[10px]"
                                         >
-                                            {b.backup_mode || "snapshot"}
+                                            {b.backup_mode || "dvrip_snapshot"}
                                         </Badge>
                                         {b.has_checksums && (
                                             <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700">
@@ -351,12 +333,13 @@ export function FirmwareSafetyPanel({
                                         )}
                                     </div>
                                     <p className="text-[11px] text-slate-500">
-                                        IP {b.camera_ip || cameraIp} •{" "}
-                                        {b.created_at
-                                            ? new Date(
-                                                  b.created_at,
-                                              ).toLocaleString()
-                                            : "Saved"}
+                                        IP {b.camera_ip || cameraIp}
+                                        {b.firmware_version
+                                            ? ` • FW ${b.firmware_version}`
+                                            : ""}
+                                        {b.hardware_id
+                                            ? ` • HW ${b.hardware_id}`
+                                            : ""}
                                     </p>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -419,13 +402,13 @@ export function FirmwareSafetyPanel({
                 </pre>
             )}
 
-            {/* Direct Mac Terminal Commands (works even without bridge running) */}
+            {/* Direct Mac Terminal Commands */}
             <div className="grid gap-3 border-t border-slate-100 pt-3.5 lg:grid-cols-2">
                 <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
                         <span className="inline-flex items-center gap-1">
                             <Terminal className="h-3.5 w-3.5" />
-                            Mac CLI: Automated Backup
+                            Mac CLI: Automated iCSee Backup
                         </span>
                         <button
                             type="button"
