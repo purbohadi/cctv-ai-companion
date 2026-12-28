@@ -1,16 +1,15 @@
 """
-CamBuddy Local Mac Companion Bridge (iCSee / Xiongmai DVRIP AVTalk + go2rtc)
-Bridges the Better Auth Next.js Dashboard with your physical iCSee screen CCTV camera on LAN:
-  - /health                        -> Bridge, camera IP, and AVTalk LCD streaming status
-  - /probe?ip=...                  -> Safe LAN port probe (22, 23, 554, 8899, 34567)
-  - /device/info                   -> Live iCSee DVRIP SystemInfo (firmware version, SoC, serial)
-  - /avtalk/start                  -> Opens 3-socket DVRIP AVTalk + starts 240x320 H.265 avatar LCD stream
-  - /avtalk/stop                   -> Cleanly stops AVTalk LCD stream & closes sockets
-  - /snapshot                      -> Grabs live JPEG frame from go2rtc (dvrip://) or RTSP
-  - /ptz/{direction}               -> Controls 360°/90° pan/tilt via DVRIP OPPTZControl
-  - /avatar                        -> Updates live animated avatar appearance on the iCSee LCD
-  - /speak                         -> Synthesizes 8 kHz G.711 A-law speech + lip-sync mouth to iCSee speaker/LCD
-  - /firmware/*                    -> Automated iCSee stock firmware backup, SHA-256 verify, and safe restore
+CamBuddy Local Mac Companion Bridge (Fullhan FH8616 RTSP/ONVIF + iCSee DVRIP AVTalk + go2rtc)
+Bridges the Better Auth Cloudflare Dashboard with your physical CCTV camera on LAN:
+  - /health                        -> Bridge, camera IP, protocol, and stream status
+  - /probe?ip=...                  -> Safe LAN port probe (22, 23, 554, 1300, 6688, 8554, 34567)
+  - /mjpeg                         -> Live MJPEG video relay straight from FH8616 RTSP (no Docker needed!)
+  - /snapshot                      -> Grabs live JPEG frame from go2rtc or FH8616 RTSP via ffmpeg
+  - /ptz/{direction}               -> Controls PTZ via ONVIF (:6688) or DVRIP OPPTZControl (:34567)
+  - /avtalk/start & /avtalk/stop   -> Live 240x320 H.265 avatar stream for iCSee DVRIP cameras
+  - /avatar                        -> Updates active animated companion avatar appearance
+  - /speak                         -> Synthesizes TTS speech to camera speaker (AVTalk / SSH playaudio) or Mac
+  - /firmware/*                    -> Automated stock firmware backup, SHA-256 verify, and safe restore
 """
 
 from __future__ import annotations
@@ -25,13 +24,13 @@ import shutil
 import socket
 import subprocess
 import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from avatar_streamer import AvTalkAvatarStreamer
@@ -42,24 +41,42 @@ from dvrip_avtalk import (
     pcm16_8k_to_alaw_chunks,
 )
 
-CAMERA_PROTOCOL = os.getenv("CAMERA_PROTOCOL", "dvrip_avtalk")
-CAMERA_IP = os.getenv("CAMERA_IP", "192.168.1.100")
+CAMERA_PROTOCOL = os.getenv("CAMERA_PROTOCOL", "fh8616_rtsp")
+CAMERA_IP = os.getenv("CAMERA_IP", "172.20.10.3")
 CAMERA_USER = os.getenv("CAMERA_USER", "admin")
-CAMERA_PASS = os.getenv("CAMERA_PASS", "")
+CAMERA_PASS = os.getenv(
+    "CAMERA_PASS", "admin123456" if CAMERA_PROTOCOL == "fh8616_rtsp" else ""
+)
+RTSP_PORT = int(
+    os.getenv("RTSP_PORT", "8554" if CAMERA_PROTOCOL == "fh8616_rtsp" else "554")
+)
+RTSP_PATH = os.getenv(
+    "RTSP_PATH",
+    "/profile0"
+    if CAMERA_PROTOCOL == "fh8616_rtsp"
+    else f"/user={CAMERA_USER}&password={CAMERA_PASS}&channel=1&stream=0.sdp?",
+)
+ONVIF_PORT = int(os.getenv("ONVIF_PORT", "6688"))
 DVRIP_PORT = int(os.getenv("DVRIP_PORT", "34567"))
 RTSP_URL = os.getenv(
     "RTSP_URL",
-    f"rtsp://{CAMERA_USER}:{CAMERA_PASS}@{CAMERA_IP}:554/user={CAMERA_USER}&password={CAMERA_PASS}&channel=1&stream=0.sdp?",
+    f"rtsp://{CAMERA_USER}:{CAMERA_PASS}@{CAMERA_IP}:{RTSP_PORT}{RTSP_PATH}",
 )
 GO2RTC_URL = os.getenv("GO2RTC_URL", "http://localhost:1984").rstrip("/")
-GO2RTC_STREAM = os.getenv("GO2RTC_STREAM", "icsee_companion")
+GO2RTC_STREAM = os.getenv(
+    "GO2RTC_STREAM",
+    "fh8616_companion" if CAMERA_PROTOCOL == "fh8616_rtsp" else "icsee_companion",
+)
+# Optional owner-installed SSH key & port (e.g. Dropbear on port 2222) for /app/abin/playaudio
+CAMERA_SSH_PORT = int(os.getenv("CAMERA_SSH_PORT", "2222"))
+CAMERA_SSH_KEY = os.getenv("CAMERA_SSH_KEY", "")
 
 BRIDGE_DIR = Path(__file__).resolve().parent
 BACKUP_ROOT = BRIDGE_DIR / "backups"
 BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
 FW_SCRIPT = BRIDGE_DIR / "firmware_backup_restore.sh"
 
-app = FastAPI(title="CamBuddy Local iCSee CCTV Companion Bridge")
+app = FastAPI(title="CamBuddy Local CCTV Companion Bridge")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -97,6 +114,7 @@ class SpeakPayload(BaseModel):
 class FirmwareBackupRequest(BaseModel):
     camera_ip: str = CAMERA_IP
     dvrip_port: int = DVRIP_PORT
+    rtsp_port: int = RTSP_PORT
     camera_user: str = CAMERA_USER
     camera_pass: str = CAMERA_PASS
     sd_volume: str = ""
@@ -136,12 +154,60 @@ def safe_backup_dir(backup_id: str) -> Path:
     return target
 
 
+async def send_onvif_ptz(direction: str) -> bool:
+    """Send ONVIF ContinuousMove/Stop SOAP command to Fullhan FH8616 ONVIF port 6688."""
+    url = f"http://{CAMERA_IP}:{ONVIF_PORT}/onvif/ptz_service"
+    vel_map = {
+        "left": (-0.35, 0.0),
+        "right": (0.35, 0.0),
+        "up": (0.0, 0.35),
+        "down": (0.0, -0.35),
+    }
+    if direction in vel_map:
+        vx, vy = vel_map[direction]
+        move_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+            'xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" '
+            'xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body>'
+            "<tptz:ContinuousMove><tptz:ProfileToken>PROFILE_000</tptz:ProfileToken>"
+            f'<tptz:Velocity><tt:PanTilt x="{vx}" y="{vy}"/></tptz:Velocity>'
+            "<tptz:Timeout>PT1S</tptz:Timeout></tptz:ContinuousMove>"
+            "</s:Body></s:Envelope>"
+        )
+        stop_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" '
+            'xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"><s:Body>'
+            "<tptz:Stop><tptz:ProfileToken>PROFILE_000</tptz:ProfileToken>"
+            "<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>false</tptz:Zoom>"
+            "</tptz:Stop></s:Body></s:Envelope>"
+        )
+        auth = httpx.DigestAuth(CAMERA_USER, CAMERA_PASS)
+        async with httpx.AsyncClient(timeout=2.5, auth=auth) as client:
+            res = await client.post(
+                url,
+                content=move_xml,
+                headers={"Content-Type": "application/soap+xml; charset=utf-8"},
+            )
+            if res.status_code < 400:
+                await asyncio.sleep(0.45)
+                await client.post(
+                    url,
+                    content=stop_xml,
+                    headers={"Content-Type": "application/soap+xml; charset=utf-8"},
+                )
+                return True
+    return False
+
+
 @app.get("/health")
 async def health():
     return {
         "status": "ok",
         "protocol": CAMERA_PROTOCOL,
         "camera_ip": CAMERA_IP,
+        "rtsp_port": RTSP_PORT,
         "dvrip_port": DVRIP_PORT,
         "go2rtc_url": GO2RTC_URL,
         "avtalk_active": bool(avtalk_client and avatar_streamer),
@@ -151,16 +217,69 @@ async def health():
 
 @app.get("/probe")
 async def probe_camera(ip: str = Query(default=CAMERA_IP)):
-    """Safely check open ports on the iCSee camera without sending any exploits or firmware writes."""
+    """Safely check open ports on the camera without sending any exploits or firmware writes."""
     ports = {
         "ssh_22": check_tcp_port(ip, 22),
         "telnet_23": check_tcp_port(ip, 23),
         "rtsp_554": check_tcp_port(ip, 554),
+        "fh8616_1300": check_tcp_port(ip, 1300),
+        "onvif_6688": check_tcp_port(ip, 6688),
+        "rtsp_8554": check_tcp_port(ip, 8554),
         "onvif_8899": check_tcp_port(ip, 8899),
         "dvrip_34567": check_tcp_port(ip, 34567),
     }
-    recommended = "dvrip_avtalk" if ports["dvrip_34567"] else "rtsp_onvif"
+    recommended = "fh8616_rtsp" if ports["rtsp_8554"] else (
+        "dvrip_avtalk" if ports["dvrip_34567"] else "rtsp_onvif"
+    )
     return {"ip": ip, "ports": ports, "recommended_protocol": recommended}
+
+
+@app.get("/mjpeg")
+async def mjpeg_stream():
+    """Live MJPEG video relay straight from RTSP via ffmpeg (works without Docker/go2rtc)."""
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(
+            status_code=503, detail="ffmpeg required for /mjpeg relay (brew install ffmpeg)"
+        )
+
+    async def frame_generator():
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-rtsp_transport",
+            "tcp",
+            "-i",
+            RTSP_URL,
+            "-vf",
+            "fps=8,scale=640:-2",
+            "-q:v",
+            "6",
+            "-f",
+            "mpjpeg",
+            "pipe:1",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            assert proc.stdout is not None
+            while True:
+                chunk = await proc.stdout.read(16384)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+
+    return StreamingResponse(
+        frame_generator(),
+        media_type="multipart/x-mixed-replace; boundary=ffmpeg",
+    )
 
 
 @app.get("/device/info")
@@ -238,7 +357,6 @@ async def list_firmware_backups():
 
 @app.post("/firmware/backup")
 async def run_firmware_backup(req: FirmwareBackupRequest):
-    """Trigger the automated iCSee stock firmware backup flow and return verified manifest."""
     if FW_SCRIPT.exists():
         args = [
             "bash",
@@ -248,6 +366,8 @@ async def run_firmware_backup(req: FirmwareBackupRequest):
             req.camera_ip,
             "--port",
             str(req.dvrip_port),
+            "--rtsp-port",
+            str(req.rtsp_port),
             "--user",
             req.camera_user,
             "--pass",
@@ -345,8 +465,8 @@ async def restore_firmware_backup(backup_id: str, req: FirmwareRestoreRequest):
 
 @app.get("/snapshot")
 async def snapshot():
-    """Fetch a live JPEG frame from go2rtc (dvrip://) or direct iCSee RTSP."""
-    async with httpx.AsyncClient(timeout=4.0) as client:
+    """Fetch a live 1280x720 JPEG frame from go2rtc or directly from FH8616 RTSP via ffmpeg."""
+    async with httpx.AsyncClient(timeout=3.0) as client:
         url = f"{GO2RTC_URL}/api/frame.jpeg?src={GO2RTC_STREAM}"
         try:
             res = await client.get(url)
@@ -375,7 +495,7 @@ async def snapshot():
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=6.0)
             if out and len(out) > 512:
                 b64 = base64.b64encode(out).decode("ascii")
                 return {"imageBase64": f"data:image/jpeg;base64,{b64}", "source": "rtsp"}
@@ -384,7 +504,7 @@ async def snapshot():
 
     raise HTTPException(
         status_code=503,
-        detail="Could not capture frame from go2rtc or iCSee RTSP.",
+        detail="Could not capture frame from go2rtc or RTSP.",
     )
 
 
@@ -400,9 +520,13 @@ async def ptz(direction: str):
             await avtalk_client.send_ptz("stop")
         return {"ok": True, "via": "dvrip_avtalk", "direction": direction}
 
+    if check_tcp_port(CAMERA_IP, ONVIF_PORT, timeout=0.5):
+        if await send_onvif_ptz(direction):
+            return {"ok": True, "via": f"onvif_{ONVIF_PORT}", "direction": direction}
+
     return {
         "ok": False,
-        "detail": "Start AVTalk LCD stream first to connect DVRIP PTZ control.",
+        "detail": f"PTZ transport unavailable (ONVIF :{ONVIF_PORT} closed and AVTalk not active).",
     }
 
 
@@ -417,17 +541,18 @@ async def update_avatar(payload: dict[str, Any]):
 
 @app.post("/speak")
 async def speak(payload: SpeakPayload):
-    """Synthesize speech into 8 kHz G.711 A-law and stream to the iCSee speaker + lip-sync LCD."""
+    """Synthesize speech and play through iCSee AVTalk, FH8616 /app/abin/playaudio (SSH), or dashboard."""
     if payload.avatar:
         active_avatar.update(payload.avatar)
         if avatar_streamer:
             avatar_streamer.update_config(active_avatar)
 
-    if avtalk_client and shutil.which("ffmpeg"):
-        with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tmp:
-            aiff_path = tmp.name
-        try:
-            if platform.system() == "Darwin" and shutil.which("say"):
+    if shutil.which("ffmpeg") and platform.system() == "Darwin" and shutil.which("say"):
+        # 1. iCSee DVRIP AVTalk speaker
+        if avtalk_client:
+            with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tmp:
+                aiff_path = tmp.name
+            try:
                 subprocess.run(["say", "-o", aiff_path, payload.text], check=True)
                 pcm = subprocess.check_output(
                     [
@@ -455,9 +580,60 @@ async def speak(payload: SpeakPayload):
                     if avatar_streamer:
                         avatar_streamer.set_speaking(False)
                 return {"ok": True, "via": "dvrip_avtalk"}
-        finally:
-            if os.path.exists(aiff_path):
-                os.remove(aiff_path)
+            finally:
+                if os.path.exists(aiff_path):
+                    os.remove(aiff_path)
+
+        # 2. Fullhan FH8616 built-in speaker via owner-configured SSH + /app/abin/playaudio (8kHz AAC-ADTS)
+        if CAMERA_SSH_KEY and os.path.exists(CAMERA_SSH_KEY):
+            with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tmp1, tempfile.NamedTemporaryFile(
+                suffix=".aac", delete=False
+            ) as tmp2:
+                aiff_path, aac_path = tmp1.name, tmp2.name
+            try:
+                subprocess.run(["say", "-o", aiff_path, payload.text], check=True)
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        aiff_path,
+                        "-ar",
+                        "8000",
+                        "-ac",
+                        "1",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "24k",
+                        "-f",
+                        "adts",
+                        aac_path,
+                    ],
+                    check=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                with open(aac_path, "rb") as aac_f:
+                    subprocess.run(
+                        [
+                            "ssh",
+                            "-T",
+                            "-i",
+                            CAMERA_SSH_KEY,
+                            "-p",
+                            str(CAMERA_SSH_PORT),
+                            f"root@{CAMERA_IP}",
+                            "cat > /tmp/cambuddy_tts.aac && /app/abin/playaudio /tmp/cambuddy_tts.aac",
+                        ],
+                        stdin=aac_f,
+                        check=True,
+                        timeout=15,
+                    )
+                return {"ok": True, "via": "fh8616_playaudio"}
+            finally:
+                for p in (aiff_path, aac_path):
+                    if os.path.exists(p):
+                        os.remove(p)
 
     return {"ok": True, "via": "dashboard_audio"}
 

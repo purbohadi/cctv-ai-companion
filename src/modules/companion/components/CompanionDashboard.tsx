@@ -649,7 +649,7 @@ export function CompanionDashboard({
                                 },
                                 {
                                     id: "hardware",
-                                    label: "iCSee & Mac",
+                                    label: "Camera & Mac",
                                     icon: Settings2,
                                 },
                                 {
@@ -902,8 +902,8 @@ export function CompanionDashboard({
                                                 activeDevice ? (
                                                     /* biome-ignore lint/performance/noImgElement: MJPEG live CCTV stream */
                                                     <img
-                                                        src={`${activeDevice.go2rtcUrl.replace(/\/$/, "")}/api/stream.mjpeg?src=${encodeURIComponent(activeDevice.go2rtcStream)}`}
-                                                        alt="iCSee live feed"
+                                                        src={`${activeDevice.bridgeUrl.replace(/\/$/, "")}/mjpeg`}
+                                                        alt="Live CCTV feed"
                                                         className="h-full w-full object-cover"
                                                     />
                                                 ) : (

@@ -36,28 +36,28 @@ interface HardwareSetupPanelProps {
 
 const GITHUB_STACK = [
     {
-        name: "voidnullvalue/Icsee-android",
-        role: "Hardware-verified iCSee DVRIP + AVTalk protocol (240×320 H.265 screen + 8 kHz G.711 A-law speaker + PTZ)",
-        url: "https://github.com/voidnullvalue/Icsee-android",
-        tag: "iCSee AVTalk",
+        name: "Andymas82/QianNiao-FH8616-Camera-Research",
+        role: "Verified Fullhan FH8616 local control: RTSP :8554/profile0 (1280×720 H.264 + 8kHz pcm_alaw mic), ONVIF PTZ :6688, & AAC speaker playback",
+        url: "https://github.com/Andymas82/QianNiao-FH8616-Camera-Research",
+        tag: "FH8616 Native",
     },
     {
         name: "AlexxIT/go2rtc",
-        role: "Native dvrip:// live video + two-way audio WebRTC/MSE/MJPEG server for iCSee/Xiongmai cameras",
+        role: "Zero-latency WebRTC / MSE / MJPEG / RTSP / DVRIP streaming server for FH8616 & iCSee cameras",
         url: "https://github.com/AlexxIT/go2rtc",
         tag: "Media Hub",
     },
     {
-        name: "dbuezas/icsee-ptz",
-        role: "iCSee/Xiongmai LAN discovery, Sofia password hash, PTZ presets, and browser Wi-Fi QR setup",
-        url: "https://github.com/dbuezas/icsee-ptz",
-        tag: "iCSee LAN",
+        name: "voidnullvalue/Icsee-android",
+        role: "Hardware-verified iCSee DVRIP + AVTalk protocol (240×320 H.265 screen + G.711 A-law speaker + PTZ)",
+        url: "https://github.com/voidnullvalue/Icsee-android",
+        tag: "iCSee AVTalk",
     },
     {
-        name: "OpenIPC/python-dvr",
-        role: "Xiongmai DVRIP system info, device configuration, and backup utilities over TCP 34567",
-        url: "https://github.com/OpenIPC/python-dvr",
-        tag: "DVRIP Tools",
+        name: "fdd4s/FH8616_CCTV_Security_Camera",
+        role: "Fullhan FH8616 RTSP (:8554/profile0) capture & continuous recording scripts",
+        url: "https://github.com/fdd4s/FH8616_CCTV_Security_Camera",
+        tag: "FH8616 RTSP",
     },
 ];
 
@@ -67,23 +67,21 @@ export function HardwareSetupPanel({
     onBridgeStatusChange,
 }: HardwareSetupPanelProps) {
     const [form, setForm] = useState({
-        name: device?.name ?? "Desk iCSee Companion",
-        modelName: device?.modelName ?? "SMARTCOM iCSee 360° PTZ Video-Call",
-        protocol: (device?.protocol ?? "dvrip_avtalk") as CameraProtocol,
+        name: device?.name ?? "Desk FH8616 Companion",
+        modelName: device?.modelName ?? "Fullhan FH8616 360° PTZ Video-Call",
+        protocol: (device?.protocol ?? "fh8616_rtsp") as CameraProtocol,
         v380DeviceId: device?.v380DeviceId ?? "",
-        hostIp: device?.hostIp ?? "192.168.1.100",
+        hostIp: device?.hostIp ?? "172.20.10.3",
         dvripPort: device?.dvripPort ?? 34567,
-        onvifPort: device?.onvifPort ?? 8899,
-        rtspPort: device?.rtspPort ?? 554,
-        rtspPath:
-            device?.rtspPath ??
-            "/user=admin&password=&channel=1&stream=0.sdp?",
+        onvifPort: device?.onvifPort ?? 6688,
+        rtspPort: device?.rtspPort ?? 8554,
+        rtspPath: device?.rtspPath ?? "/profile0",
         username: device?.username ?? "admin",
         password: "",
         v380DecoderUrl: device?.v380DecoderUrl ?? "http://localhost:1984",
         bridgeUrl: device?.bridgeUrl ?? "http://localhost:8765",
         go2rtcUrl: device?.go2rtcUrl ?? "http://localhost:1984",
-        go2rtcStream: device?.go2rtcStream ?? "icsee_companion",
+        go2rtcStream: device?.go2rtcStream ?? "fh8616_companion",
         screenWidth: device?.screenWidth ?? 240,
         screenHeight: device?.screenHeight ?? 320,
         screenFps: device?.screenFps ?? 10,
@@ -210,8 +208,20 @@ export function HardwareSetupPanel({
         }
     };
 
-    const passForYaml = form.password || "";
-    const generatedGo2rtcYaml = `# Auto-generated go2rtc.yaml for ${form.name} (iCSee / Xiongmai DVRIP)
+    const passForYaml =
+        form.password || (form.protocol === "fh8616_rtsp" ? "admin123456" : "");
+    const generatedGo2rtcYaml =
+        form.protocol === "fh8616_rtsp"
+            ? `# Auto-generated go2rtc.yaml for ${form.name} (Fullhan FH8616 RTSP :${form.rtspPort})
+api:
+  listen: ":1984"
+  origin: "*"
+
+streams:
+  ${form.go2rtcStream}:
+    - rtsp://${form.username}:${passForYaml}@${form.hostIp}:${form.rtspPort}${form.rtspPath}
+`
+            : `# Auto-generated go2rtc.yaml for ${form.name} (iCSee / Xiongmai DVRIP)
 api:
   listen: ":1984"
   origin: "*"
@@ -223,7 +233,7 @@ streams:
     - rtsp://${form.username}:${passForYaml}@${form.hostIp}:${form.rtspPort}${form.rtspPath}
 `;
 
-    const generatedMacLaunchCmd = `cd bridge && CAMERA_IP=${form.hostIp} CAMERA_USER=${form.username} CAMERA_PASS="${form.password}" ./mac-setup.sh`;
+    const generatedMacLaunchCmd = `cd bridge && CAMERA_PROTOCOL=${form.protocol} CAMERA_IP=${form.hostIp} RTSP_PORT=${form.rtspPort} RTSP_PATH="${form.rtspPath}" CAMERA_USER=${form.username} CAMERA_PASS="${passForYaml}" ./mac-setup.sh`;
 
     return (
         <div className="space-y-6">
@@ -371,19 +381,30 @@ streams:
                                 setForm({
                                     ...form,
                                     protocol: p,
+                                    rtspPort: p === "fh8616_rtsp" ? 8554 : 554,
+                                    onvifPort: p === "fh8616_rtsp" ? 6688 : 8899,
                                     rtspPath:
-                                        p === "dvrip_avtalk"
-                                            ? "/user=admin&password=&channel=1&stream=0.sdp?"
-                                            : "/live/ch00_0",
+                                        p === "fh8616_rtsp"
+                                            ? "/profile0"
+                                            : p === "dvrip_avtalk"
+                                              ? "/user=admin&password=&channel=1&stream=0.sdp?"
+                                              : "/live/ch00_0",
+                                    go2rtcStream:
+                                        p === "fh8616_rtsp"
+                                            ? "fh8616_companion"
+                                            : "icsee_companion",
                                 });
                             }}
                             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-xs shadow-xs"
                         >
+                            <option value="fh8616_rtsp">
+                                Fullhan FH8616 (RTSP :8554/profile0 + ONVIF :6688)
+                            </option>
                             <option value="dvrip_avtalk">
                                 iCSee / Xiongmai (DVRIP 34567 + AVTalk LCD)
                             </option>
                             <option value="go2rtc_webrtc">
-                                go2rtc DVRIP / WebRTC Relay
+                                go2rtc WebRTC Relay
                             </option>
                             <option value="rtsp_onvif">
                                 Generic RTSP + ONVIF
@@ -398,24 +419,47 @@ streams:
                             onChange={(e) =>
                                 setForm({ ...form, hostIp: e.target.value })
                             }
-                            placeholder="192.168.1.100"
+                            placeholder="172.20.10.3"
                         />
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label className="text-xs">DVRIP TCP Port</Label>
-                        <Input
-                            type="number"
-                            value={form.dvripPort}
-                            onChange={(e) =>
-                                setForm({
-                                    ...form,
-                                    dvripPort:
-                                        Number.parseInt(e.target.value, 10) ||
-                                        34567,
-                                })
-                            }
-                        />
+                        <Label className="text-xs">
+                            {form.protocol === "fh8616_rtsp"
+                                ? "RTSP Port (FH8616: 8554)"
+                                : "DVRIP TCP Port (34567)"}
+                        </Label>
+                        {form.protocol === "fh8616_rtsp" ? (
+                            <Input
+                                type="number"
+                                value={form.rtspPort}
+                                onChange={(e) =>
+                                    setForm({
+                                        ...form,
+                                        rtspPort:
+                                            Number.parseInt(
+                                                e.target.value,
+                                                10,
+                                            ) || 8554,
+                                    })
+                                }
+                            />
+                        ) : (
+                            <Input
+                                type="number"
+                                value={form.dvripPort}
+                                onChange={(e) =>
+                                    setForm({
+                                        ...form,
+                                        dvripPort:
+                                            Number.parseInt(
+                                                e.target.value,
+                                                10,
+                                            ) || 34567,
+                                    })
+                                }
+                            />
+                        )}
                     </div>
 
                     <div className="space-y-1.5">
@@ -652,25 +696,26 @@ streams:
                     <div className="flex items-start gap-2 rounded-xl bg-emerald-50/80 p-3 text-xs text-emerald-900">
                         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                         <span>
-                            <strong>Direct AVTalk Screen Streaming:</strong>{" "}
-                            Make sure <code>ffmpeg</code> is installed on your
-                            Mac (<code>brew install ffmpeg</code>) so the bridge
-                            can encode your live animated 240×320 companion
-                            avatar into H.265 and stream it straight onto your
-                            iCSee camera&apos;s LCD over port <code>34567</code>
-                            !
+                            <strong>Live Mac Bridge Streaming:</strong> Install{" "}
+                            <code>ffmpeg</code> on your Mac (
+                            <code>brew install ffmpeg</code>) so the bridge
+                            relays live Fullhan FH8616{" "}
+                            <code>:{form.rtspPort}</code> video &amp; snapshots
+                            to your dashboard (no Docker required) and supports
+                            240×320 H.265 AVTalk on iCSee cameras!
                         </span>
                     </div>
                 </div>
             </div>
 
-            {/* Automated Stock iCSee Firmware Backup & Restore Flow */}
+            {/* Automated Stock CCTV Firmware Backup & Restore Flow */}
             <FirmwareSafetyPanel
                 cameraIp={form.hostIp}
                 bridgeUrl={form.bridgeUrl}
                 username={form.username}
                 password={form.password}
                 dvripPort={form.dvripPort}
+                rtspPort={form.rtspPort}
             />
         </div>
     );

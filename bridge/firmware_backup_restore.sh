@@ -70,8 +70,9 @@ cmd_list() {
 cmd_backup() {
   local cam_ip=""
   local dvrip_port="34567"
+  local rtsp_port="8554"
   local cam_user="admin"
-  local cam_pass=""
+  local cam_pass="admin123456"
   local sd_path=""
   local telnet_user="root"
   local telnet_pass=""
@@ -80,6 +81,7 @@ cmd_backup() {
     case "$1" in
       --ip) cam_ip="$2"; shift 2 ;;
       --port) dvrip_port="$2"; shift 2 ;;
+      --rtsp-port) rtsp_port="$2"; shift 2 ;;
       --user) cam_user="$2"; shift 2 ;;
       --pass) cam_pass="$2"; shift 2 ;;
       --sd) sd_path="$2"; shift 2 ;;
@@ -90,9 +92,9 @@ cmd_backup() {
   done
 
   if [[ -z "$cam_ip" ]]; then
-    read -r -p "iCSee Camera LAN IP (e.g. 192.168.1.100): " cam_ip
+    read -r -p "Camera LAN IP (e.g. 172.20.10.3): " cam_ip
   fi
-  cam_ip="${cam_ip:-192.168.1.100}"
+  cam_ip="${cam_ip:-172.20.10.3}"
 
   local ts backup_id out_dir
   ts="$(date +%Y%m%d_%H%M%S)"
@@ -101,31 +103,47 @@ cmd_backup() {
   mkdir -p "${out_dir}/sd_snapshot" "${out_dir}/mtd_dumps"
 
   echo "============================================================"
-  echo "  [1/4] Probing iCSee LAN ports on ${cam_ip}..."
+  echo "  [1/4] Probing camera LAN ports on ${cam_ip}..."
   echo "============================================================"
-  local p_ssh p_telnet p_rtsp p_onvif p_dvrip
+  local p_ssh p_telnet p_rtsp p_fh1300 p_onvif6688 p_rtsp8554 p_onvif p_dvrip
   p_ssh="$(probe_port "$cam_ip" 22)"
   p_telnet="$(probe_port "$cam_ip" 23)"
   p_rtsp="$(probe_port "$cam_ip" 554)"
+  p_fh1300="$(probe_port "$cam_ip" 1300)"
+  p_onvif6688="$(probe_port "$cam_ip" 6688)"
+  p_rtsp8554="$(probe_port "$cam_ip" "$rtsp_port")"
   p_onvif="$(probe_port "$cam_ip" 8899)"
   p_dvrip="$(probe_port "$cam_ip" "$dvrip_port")"
 
   echo "  SSH (22):            ${p_ssh}"
   echo "  Telnet (23):         ${p_telnet}"
   echo "  RTSP (554):          ${p_rtsp}"
+  echo "  FH8616 (1300):       ${p_fh1300}"
+  echo "  FH8616 ONVIF (6688): ${p_onvif6688}"
+  echo "  FH8616 RTSP (${rtsp_port}):  ${p_rtsp8554}"
   echo "  ONVIF (8899):        ${p_onvif}"
   echo "  iCSee DVRIP (${dvrip_port}): ${p_dvrip}"
 
   echo ""
   echo "============================================================"
-  echo "  [2/4] Querying live iCSee DVRIP SystemInfo..."
+  echo "  [2/4] Capturing live camera fingerprint (RTSP / DVRIP)..."
   echo "============================================================"
   local fw_version=""
   local hw_id=""
   local serial_no=""
-  local backup_mode="dvrip_baseline_snapshot"
+  local backup_mode="fh8616_baseline_snapshot"
+
+  if [[ "$p_rtsp8554" == "true" ]] && command -v ffprobe >/dev/null 2>&1; then
+    if ffprobe -rtsp_transport tcp -v error -print_format json -show_streams "rtsp://${cam_user}:${cam_pass}@${cam_ip}:${rtsp_port}/profile0" > "${out_dir}/rtsp_probe.json" 2>/dev/null; then
+      hw_id="FH8616"
+      echo "  ✅ Captured FH8616 RTSP stream profile (rtsp_probe.json)"
+    else
+      rm -f "${out_dir}/rtsp_probe.json"
+    fi
+  fi
 
   if [[ "$p_dvrip" == "true" ]]; then
+    backup_mode="dvrip_baseline_snapshot"
     if python3 "${SCRIPT_DIR}/dvrip_avtalk.py" --sysinfo --ip "$cam_ip" --port "$dvrip_port" --user "$cam_user" --password "$cam_pass" > "${out_dir}/icsee_system_info.json" 2>/dev/null; then
       fw_version="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])).get('SystemInfo',{}); print(d.get('SoftWareVersion',''))" "${out_dir}/icsee_system_info.json" 2>/dev/null || true)"
       hw_id="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])).get('SystemInfo',{}); print(d.get('HardWare',''))" "${out_dir}/icsee_system_info.json" 2>/dev/null || true)"
@@ -138,8 +156,6 @@ cmd_backup() {
       echo "  ℹ️  DVRIP port responded but SystemInfo login failed (check --user / --pass)."
       rm -f "${out_dir}/icsee_system_info.json"
     fi
-  else
-    echo "  ℹ️  DVRIP port ${dvrip_port} not reachable right now — saving offline baseline."
   fi
 
   if [[ -n "$sd_path" && -d "$sd_path" ]]; then
@@ -212,9 +228,14 @@ PYEOF
       echo "  ℹ️  Camera Telnet requires vendor credentials. Stock SPI flash remains 100% untouched."
     fi
   else
-    echo "  ℹ️  Telnet port 23 is closed (standard on stock iCSee firmware)."
-    echo "      CamBuddy AVTalk + go2rtc run purely over LAN TCP 34567 and NEVER modify your camera's flash!"
+    echo "  ℹ️  Telnet port 23 is closed."
+    echo "      CamBuddy RTSP (8554) / DVRIP AVTalk (34567) run purely over LAN and NEVER modify your camera's flash!"
     echo "      (For a raw offline SPI NOR ROM dump before any custom firmware mod, use: ./firmware_backup_restore.sh ch341a-backup)"
+  fi
+
+  local camera_family="icsee_dvrip"
+  if [[ "$p_rtsp8554" == "true" || "$p_fh1300" == "true" || "$p_onvif6688" == "true" ]]; then
+    camera_family="fh8616_rtsp"
   fi
 
   echo ""
@@ -226,7 +247,7 @@ PYEOF
   "backup_id": "${backup_id}",
   "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "camera_ip": "${cam_ip}",
-  "camera_family": "icsee_dvrip",
+  "camera_family": "${camera_family}",
   "firmware_version": "${fw_version}",
   "hardware_id": "${hw_id}",
   "serial_no": "${serial_no}",
@@ -237,6 +258,9 @@ PYEOF
     "ssh_22": ${p_ssh},
     "telnet_23": ${p_telnet},
     "rtsp_554": ${p_rtsp},
+    "fh8616_1300": ${p_fh1300},
+    "onvif_6688": ${p_onvif6688},
+    "rtsp_8554": ${p_rtsp8554},
     "onvif_8899": ${p_onvif},
     "dvrip_34567": ${p_dvrip}
   },
