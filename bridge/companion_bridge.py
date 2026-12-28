@@ -40,6 +40,7 @@ from dvrip_avtalk import (
     fetch_system_info,
     pcm16_8k_to_alaw_chunks,
 )
+from fh8616_lcd_streamer import Fh8616LinuxLcdStreamer
 
 CAMERA_PROTOCOL = os.getenv("CAMERA_PROTOCOL", "fh8616_rtsp")
 CAMERA_IP = os.getenv("CAMERA_IP", "172.20.10.3")
@@ -67,9 +68,11 @@ GO2RTC_STREAM = os.getenv(
     "GO2RTC_STREAM",
     "fh8616_companion" if CAMERA_PROTOCOL == "fh8616_rtsp" else "icsee_companion",
 )
-# Optional owner-installed SSH key & port (e.g. Dropbear on port 2222) for /app/abin/playaudio
+# Owner-installed SSH key & port (e.g. Dropbear on port 2222) for /dev/fb0 LCD & /app/abin/playaudio
 CAMERA_SSH_PORT = int(os.getenv("CAMERA_SSH_PORT", "2222"))
+CAMERA_SSH_USER = os.getenv("CAMERA_SSH_USER", "root")
 CAMERA_SSH_KEY = os.getenv("CAMERA_SSH_KEY", "")
+CAMERA_FB_DEVICE = os.getenv("CAMERA_FB_DEVICE", "/dev/fb0")
 
 BRIDGE_DIR = Path(__file__).resolve().parent
 BACKUP_ROOT = BRIDGE_DIR / "backups"
@@ -98,9 +101,11 @@ active_avatar: dict[str, Any] = {
     "bgTheme": "sky",
     "animationSpeed": 1.0,
     "showWifiHud": True,
+    "emotion": "idle",
 }
 avtalk_client: DvripAvTalkClient | None = None
 avatar_streamer: AvTalkAvatarStreamer | None = None
+lcd_streamer: Fh8616LinuxLcdStreamer | None = None
 
 
 class AvTalkStartRequest(BaseModel):
@@ -113,9 +118,19 @@ class AvTalkStartRequest(BaseModel):
     fps: int = 10
 
 
+class LinuxLcdStartRequest(BaseModel):
+    host: str = CAMERA_IP
+    ssh_port: int = CAMERA_SSH_PORT
+    ssh_user: str = CAMERA_SSH_USER
+    ssh_key: str = CAMERA_SSH_KEY
+    fb_device: str = CAMERA_FB_DEVICE
+    fps: int = 8
+
+
 class SpeakPayload(BaseModel):
     text: str
     language: str = "id-ID"
+    emotion: str = "speaking"
     avatar: dict[str, Any] | None = None
 
 
@@ -219,6 +234,8 @@ async def health():
         "dvrip_port": DVRIP_PORT,
         "go2rtc_url": GO2RTC_URL,
         "avtalk_active": bool(avtalk_client and avatar_streamer),
+        "lcd_active": bool(lcd_streamer and lcd_streamer._running),
+        "ssh_configured": bool(CAMERA_SSH_KEY and os.path.exists(os.path.expanduser(CAMERA_SSH_KEY))),
         "avatar": active_avatar,
     }
 
@@ -341,6 +358,64 @@ async def stop_avtalk():
         await avtalk_client.close()
         avtalk_client = None
     return {"ok": True, "avtalk_active": False}
+
+
+@app.post("/lcd/start")
+async def start_linux_lcd(req: LinuxLcdStartRequest):
+    """Stream animated avatar frames straight to an unlocked Linux CCTV /dev/fb0 over owner SSH."""
+    global lcd_streamer
+    if lcd_streamer:
+        await lcd_streamer.stop()
+        lcd_streamer = None
+
+    ssh_key = (req.ssh_key or CAMERA_SSH_KEY).strip()
+    if not ssh_key:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "CAMERA_SSH_KEY is not set. Start mac-setup.sh with "
+                "CAMERA_SSH_KEY=~/.ssh/fh8616_ed25519 CAMERA_SSH_PORT=2222 after unlocking local SSH."
+            ),
+        )
+
+    streamer = Fh8616LinuxLcdStreamer(
+        host=req.host,
+        ssh_port=req.ssh_port,
+        ssh_user=req.ssh_user,
+        ssh_key=ssh_key,
+        fb_device=req.fb_device,
+        fps=req.fps,
+    )
+    streamer.update_config(active_avatar)
+    try:
+        spec = await streamer.start()
+        lcd_streamer = streamer
+        return {
+            "ok": True,
+            "lcd_active": True,
+            "target": f"{req.ssh_user}@{req.host}:{req.ssh_port} ({spec.fb_device})",
+            "resolution": f"{spec.width}x{spec.height}@{spec.bpp}bpp",
+            "fps": spec.fps,
+        }
+    except Exception as exc:
+        await streamer.stop()
+        raise HTTPException(status_code=502, detail=f"Linux /dev/fb0 LCD start failed: {exc}")
+
+
+@app.post("/lcd/stop")
+async def stop_linux_lcd():
+    global lcd_streamer
+    if lcd_streamer:
+        await lcd_streamer.stop()
+        lcd_streamer = None
+    return {"ok": True, "lcd_active": False}
+
+
+@app.get("/lcd/status")
+async def linux_lcd_status():
+    if not lcd_streamer:
+        return {"active": False}
+    return lcd_streamer.status()
 
 
 @app.get("/firmware/backups")
@@ -544,6 +619,8 @@ async def update_avatar(payload: dict[str, Any]):
     active_avatar.update(payload)
     if avatar_streamer:
         avatar_streamer.update_config(active_avatar)
+    if lcd_streamer:
+        lcd_streamer.update_config(active_avatar)
     return {"ok": True, "avatar": active_avatar}
 
 
@@ -552,8 +629,12 @@ async def speak(payload: SpeakPayload):
     """Synthesize speech and play through iCSee AVTalk, FH8616 /app/abin/playaudio (SSH), or dashboard."""
     if payload.avatar:
         active_avatar.update(payload.avatar)
-        if avatar_streamer:
-            avatar_streamer.update_config(active_avatar)
+    if payload.emotion:
+        active_avatar["emotion"] = payload.emotion
+    if avatar_streamer:
+        avatar_streamer.update_config(active_avatar)
+    if lcd_streamer:
+        lcd_streamer.update_config(active_avatar)
 
     if shutil.which("ffmpeg") and platform.system() == "Darwin" and shutil.which("say"):
         # 1. iCSee DVRIP AVTalk speaker
@@ -579,21 +660,22 @@ async def speak(payload: SpeakPayload):
                     stderr=subprocess.DEVNULL,
                 )
                 if avatar_streamer:
-                    avatar_streamer.set_speaking(True)
+                    avatar_streamer.set_speaking(True, emotion=payload.emotion)
                 try:
                     for chunk in pcm16_8k_to_alaw_chunks(pcm):
                         await avtalk_client.send_alaw_audio(chunk)
                         await asyncio.sleep(0.04)
                 finally:
                     if avatar_streamer:
-                        avatar_streamer.set_speaking(False)
+                        avatar_streamer.set_speaking(False, emotion=payload.emotion if payload.emotion in ("happy", "laughing", "sad", "surprised") else "idle")
                 return {"ok": True, "via": "dvrip_avtalk"}
             finally:
                 if os.path.exists(aiff_path):
                     os.remove(aiff_path)
 
         # 2. Fullhan FH8616 built-in speaker via owner-configured SSH + /app/abin/playaudio (8kHz AAC-ADTS)
-        if CAMERA_SSH_KEY and os.path.exists(CAMERA_SSH_KEY):
+        ssh_key_path = os.path.expanduser(CAMERA_SSH_KEY) if CAMERA_SSH_KEY else ""
+        if ssh_key_path and os.path.exists(ssh_key_path):
             with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tmp1, tempfile.NamedTemporaryFile(
                 suffix=".aac", delete=False
             ) as tmp2:
@@ -621,27 +703,55 @@ async def speak(payload: SpeakPayload):
                     check=True,
                     stderr=subprocess.DEVNULL,
                 )
-                with open(aac_path, "rb") as aac_f:
-                    subprocess.run(
-                        [
-                            "ssh",
-                            "-T",
-                            "-i",
-                            CAMERA_SSH_KEY,
-                            "-p",
-                            str(CAMERA_SSH_PORT),
-                            f"root@{CAMERA_IP}",
-                            "cat > /tmp/cambuddy_tts.aac && /app/abin/playaudio /tmp/cambuddy_tts.aac",
-                        ],
-                        stdin=aac_f,
-                        check=True,
-                        timeout=15,
-                    )
+                if lcd_streamer:
+                    lcd_streamer.set_speaking(True, emotion=payload.emotion)
+                try:
+                    with open(aac_path, "rb") as aac_f:
+                        subprocess.run(
+                            [
+                                "ssh",
+                                "-T",
+                                "-i",
+                                ssh_key_path,
+                                "-p",
+                                str(CAMERA_SSH_PORT),
+                                f"{CAMERA_SSH_USER}@{CAMERA_IP}",
+                                "cat > /tmp/cambuddy_tts.aac && /app/abin/playaudio /tmp/cambuddy_tts.aac",
+                            ],
+                            stdin=aac_f,
+                            check=True,
+                            timeout=20,
+                        )
+                finally:
+                    if lcd_streamer:
+                        rest_emo = (
+                            payload.emotion
+                            if payload.emotion in ("happy", "laughing", "sad", "surprised")
+                            else "idle"
+                        )
+                        lcd_streamer.set_speaking(False, emotion=rest_emo)
                 return {"ok": True, "via": "fh8616_playaudio"}
             finally:
                 for p in (aiff_path, aac_path):
                     if os.path.exists(p):
                         os.remove(p)
+
+    # Even when speech plays on dashboard speakers, animate lip-sync on /dev/fb0 if active
+    if lcd_streamer and lcd_streamer._running:
+        est_sec = max(1.6, min(6.0, len(payload.text) * 0.055))
+        lcd_streamer.set_speaking(True, emotion=payload.emotion)
+
+        async def _clear_speaking():
+            await asyncio.sleep(est_sec)
+            if lcd_streamer:
+                rest_emo = (
+                    payload.emotion
+                    if payload.emotion in ("happy", "laughing", "sad", "surprised")
+                    else "idle"
+                )
+                lcd_streamer.set_speaking(False, emotion=rest_emo)
+
+        asyncio.create_task(_clear_speaking())
 
     return {"ok": True, "via": "dashboard_audio"}
 

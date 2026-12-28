@@ -247,9 +247,11 @@ export function renderAvatarFrame(
 
         // Rosy cheeks
         ctx.fillStyle =
-            emotion === "happy"
-                ? "rgba(244, 114, 182, 0.42)"
-                : "rgba(251, 113, 133, 0.25)";
+            emotion === "happy" || emotion === "laughing"
+                ? "rgba(244, 114, 182, 0.48)"
+                : emotion === "sad"
+                  ? "rgba(148, 163, 184, 0.2)"
+                  : "rgba(251, 113, 133, 0.25)";
         ctx.beginPath();
         ctx.ellipse(-30, 2, 10.5, 6, 0, 0, Math.PI * 2);
         ctx.ellipse(30, 2, 10.5, 6, 0, 0, Math.PI * 2);
@@ -260,16 +262,30 @@ export function renderAvatarFrame(
         ctx.lineWidth = 2.6;
         ctx.lineCap = "round";
         const browOffset =
-            emotion === "surprised" ? -5 : emotion === "thinking" ? -2.5 : 0;
+            emotion === "surprised"
+                ? -5
+                : emotion === "thinking"
+                  ? -2.5
+                  : emotion === "sad"
+                    ? 2
+                    : 0;
         for (const side of [-1, 1]) {
             ctx.beginPath();
-            ctx.moveTo(side * 14, -36 + browOffset);
-            ctx.quadraticCurveTo(
-                side * 24,
-                -41 + browOffset + (emotion === "thinking" && side === 1 ? -4 : 0),
-                side * 34,
-                -35 + browOffset,
-            );
+            if (emotion === "sad") {
+                // Inner corners raised, outer corners drooped (sad/worried look)
+                ctx.moveTo(side * 13, -39);
+                ctx.quadraticCurveTo(side * 24, -36, side * 35, -31);
+            } else {
+                ctx.moveTo(side * 14, -36 + browOffset);
+                ctx.quadraticCurveTo(
+                    side * 24,
+                    -41 +
+                        browOffset +
+                        (emotion === "thinking" && side === 1 ? -4 : 0),
+                    side * 34,
+                    -35 + browOffset,
+                );
+            }
             ctx.stroke();
         }
 
@@ -277,11 +293,17 @@ export function renderAvatarFrame(
         for (const side of [-1, 1]) {
             const ex = side * 23;
             const ey = -16;
-            if (emotion === "happy") {
+            if (emotion === "happy" || emotion === "laughing") {
                 ctx.strokeStyle = "#1e1b24";
-                ctx.lineWidth = 3.2;
+                ctx.lineWidth = emotion === "laughing" ? 3.8 : 3.2;
                 ctx.beginPath();
-                ctx.arc(ex, ey + 3, 9, Math.PI * 1.12, Math.PI * 1.88);
+                ctx.arc(
+                    ex,
+                    ey + (emotion === "laughing" ? 4 : 3),
+                    emotion === "laughing" ? 10 : 9,
+                    Math.PI * 1.12,
+                    Math.PI * 1.88,
+                );
                 ctx.stroke();
             } else if (isBlinking) {
                 ctx.strokeStyle = "#1e1b24";
@@ -300,15 +322,27 @@ export function renderAvatarFrame(
                 // Pupil
                 ctx.fillStyle = "#1e1b24";
                 ctx.beginPath();
-                ctx.arc(ex + eyeLookX, ey + eyeLookY, 7.2, 0, Math.PI * 2);
+                ctx.arc(
+                    ex + eyeLookX,
+                    ey + eyeLookY + (emotion === "sad" ? 2 : 0),
+                    7.2,
+                    0,
+                    Math.PI * 2,
+                );
                 ctx.fill();
 
-                // Catchlights
+                // Catchlights (extra glistening tear shine when sad)
                 ctx.fillStyle = "#ffffff";
                 ctx.beginPath();
                 ctx.arc(ex + eyeLookX - 2.6, ey + eyeLookY - 3, 2.6, 0, Math.PI * 2);
                 ctx.arc(ex + eyeLookX + 2.8, ey + eyeLookY + 2.4, 1.3, 0, Math.PI * 2);
                 ctx.fill();
+                if (emotion === "sad") {
+                    ctx.fillStyle = "rgba(56, 189, 248, 0.72)";
+                    ctx.beginPath();
+                    ctx.ellipse(ex + side * 4, ey + 9.5, 3.2, 2.1, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
 
                 // Upper lash line
                 ctx.strokeStyle = "#1e1b24";
@@ -332,18 +366,41 @@ export function renderAvatarFrame(
             const openW = Math.min(18, 10 + mouthOpen * 7);
             ctx.fillStyle = "#9f1239";
             ctx.beginPath();
-            ctx.ellipse(0, my, openW, openH, 0, 0, Math.PI * 2);
+            if (emotion === "sad") {
+                // Slightly smaller downward-curved open sad mouth
+                ctx.ellipse(0, my + 2, openW * 0.85, openH * 0.7, 0, 0, Math.PI * 2);
+            } else {
+                ctx.ellipse(0, my, openW, openH, 0, 0, Math.PI * 2);
+            }
             ctx.fill();
             // Tongue
             ctx.fillStyle = "#fb7185";
             ctx.beginPath();
-            ctx.ellipse(0, my + openH * 0.42, openW * 0.62, openH * 0.42, 0, 0, Math.PI * 2);
+            ctx.ellipse(0, my + openH * 0.42, openW * 0.58, openH * 0.36, 0, 0, Math.PI * 2);
             ctx.fill();
-            // Upper teeth hint
-            ctx.fillStyle = "#ffffff";
+            // Upper teeth hint (hidden when sad)
+            if (emotion !== "sad") {
+                ctx.fillStyle = "#ffffff";
+                ctx.beginPath();
+                ctx.ellipse(0, my - openH * 0.65, openW * 0.55, Math.min(3.5, openH * 0.22), 0, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        } else if (emotion === "sad") {
+            // Downward frown arc
+            ctx.strokeStyle = "#9f1239";
+            ctx.lineWidth = 2.8;
             ctx.beginPath();
-            ctx.ellipse(0, my - openH * 0.65, openW * 0.55, Math.min(3.5, openH * 0.22), 0, 0, Math.PI * 2);
+            ctx.arc(0, my + 10, 10, Math.PI * 1.18, Math.PI * 1.82);
+            ctx.stroke();
+        } else if (emotion === "laughing") {
+            // Wide cheerful laughing mouth
+            ctx.fillStyle = "#9f1239";
+            ctx.beginPath();
+            ctx.arc(0, my - 3, 14, 0, Math.PI);
+            ctx.closePath();
             ctx.fill();
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(-10, my - 3, 20, 3.5);
         } else if (emotion === "surprised") {
             ctx.fillStyle = "#be123c";
             ctx.beginPath();

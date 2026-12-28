@@ -37,6 +37,8 @@ export const ANIMATION_STATES = [
     "thinking",
     "speaking",
     "happy",
+    "laughing",
+    "sad",
     "surprised",
     "sleepy",
 ] as const;

@@ -42,29 +42,47 @@ def darken(rgb: tuple[int, int, int], factor: float = 0.82) -> tuple[int, int, i
     return tuple(max(0, min(255, int(v * factor))) for v in rgb)  # type: ignore[return-value]
 
 
+def rgb24_to_rgb565(rgb24: bytes) -> bytes:
+    """Convert raw RGB24 bytes to little-endian 16-bit RGB565 for Linux /dev/fb0 LCDs."""
+    out = bytearray((len(rgb24) // 3) * 2)
+    j = 0
+    for i in range(0, len(rgb24), 3):
+        r = rgb24[i]
+        g = rgb24[i + 1]
+        b = rgb24[i + 2]
+        val = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+        out[j] = val & 0xFF
+        out[j + 1] = (val >> 8) & 0xFF
+        j += 2
+    return bytes(out)
+
+
 def render_avatar_rgb24(
     width: int,
     height: int,
     t_sec: float,
     config: dict[str, Any],
     speaking: bool,
+    emotion: str = "idle",
 ) -> bytes:
-    """Draw one 240x320 animated avatar frame matching the dashboard preview."""
+    """Draw one 240x320 animated avatar frame matching the dashboard preview and Halo Mini video."""
     bg = BG_MAP.get(str(config.get("bgTheme", "sky")), BG_MAP["sky"])
     accent = hex_to_rgb(str(config.get("accentColor", "#f472b6")))
     preset = str(config.get("preset", "hijab_companion"))
     speed = float(config.get("animationSpeed", 1.0) or 1.0)
     show_wifi = bool(config.get("showWifiHud", True))
+    emo = str(emotion or config.get("emotion", "idle")).lower()
 
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
 
     cx = width // 2
-    bob = int(math.sin(t_sec * 2.4 * speed) * (4 if speaking else 2))
+    bob_amp = 5 if emo in ("happy", "laughing") else (4 if speaking else 2)
+    bob = int(math.sin(t_sec * 2.6 * speed) * bob_amp)
     cy = int(height * 0.54) + bob
 
     blink_phase = (t_sec % 3.5) / 3.5
-    blinking = 0.94 < blink_phase < 0.99
+    blinking = emo == "sleepy" or (0.94 < blink_phase < 0.99)
     mouth_open = (
         max(0.15, 0.55 + 0.35 * math.sin(t_sec * 15 * speed) + 0.15 * math.cos(t_sec * 23))
         if speaking
@@ -80,7 +98,9 @@ def render_avatar_rgb24(
         for side in (-1, 1):
             ex = cx + side * 28
             ey = cy - 26
-            if blinking:
+            if emo in ("happy", "laughing"):
+                draw.arc([ex - 11, ey - 8, ex + 11, ey + 14], 200, 340, fill=accent, width=4)
+            elif blinking:
                 draw.line([(ex - 12, ey), (ex + 12, ey)], fill=accent, width=4)
             else:
                 draw.rounded_rectangle([ex - 10, ey - 14, ex + 10, ey + 14], radius=8, fill=accent)
@@ -95,13 +115,17 @@ def render_avatar_rgb24(
         for side in (-1, 1):
             ex = cx + side * 20
             ey = cy - 18
-            if blinking:
+            if emo in ("happy", "laughing"):
+                draw.arc([ex - 8, ey - 4, ex + 8, ey + 10], 200, 340, fill=(255, 255, 255), width=3)
+            elif blinking:
                 draw.line([(ex - 7, ey), (ex + 7, ey)], fill=(255, 255, 255), width=3)
             else:
                 draw.ellipse([ex - 5, ey - 8, ex + 5, ey + 8], fill=(255, 255, 255))
         if mouth_open > 0.1:
             mh = int(4 + mouth_open * 10)
             draw.ellipse([cx - 10, cy + 6 - mh // 2, cx + 10, cy + 6 + mh // 2], fill=(255, 255, 255))
+        elif emo == "sad":
+            draw.arc([cx - 10, cy + 4, cx + 10, cy + 18], 200, 340, fill=(255, 255, 255), width=3)
         else:
             draw.arc([cx - 10, cy - 2, cx + 10, cy + 14], 20, 160, fill=(255, 255, 255), width=3)
     else:
@@ -120,36 +144,58 @@ def render_avatar_rgb24(
         # Face
         draw.ellipse([cx - 52, cy - 72, cx + 52, cy + 44], fill=(255, 230, 213))
         # Rosy cheeks
-        draw.ellipse([cx - 40, cy - 4, cx - 20, cy + 8], fill=(252, 185, 198))
-        draw.ellipse([cx + 20, cy - 4, cx + 40, cy + 8], fill=(252, 185, 198))
+        cheek_rgb = (244, 164, 196) if emo in ("happy", "laughing") else ((236, 206, 198) if emo == "sad" else (252, 185, 198))
+        draw.ellipse([cx - 40, cy - 4, cx - 20, cy + 8], fill=cheek_rgb)
+        draw.ellipse([cx + 20, cy - 4, cx + 40, cy + 8], fill=cheek_rgb)
+
+        # Eyebrows
+        for side in (-1, 1):
+            if emo == "sad":
+                draw.line([(cx + side * 13, cy - 38), (cx + side * 34, cy - 31)], fill=(91, 58, 41), width=3)
+            elif emo == "surprised":
+                draw.line([(cx + side * 14, cy - 41), (cx + side * 33, cy - 40)], fill=(91, 58, 41), width=3)
+            else:
+                draw.line([(cx + side * 14, cy - 36), (cx + side * 33, cy - 35)], fill=(91, 58, 41), width=2)
 
         # Eyes
         for side in (-1, 1):
             ex = cx + side * 22
             ey = cy - 16
-            if blinking:
+            if emo in ("happy", "laughing"):
+                draw.arc([ex - 10, ey - 6, ex + 10, ey + 12], 200, 340, fill=(30, 27, 36), width=4 if emo == "laughing" else 3)
+            elif blinking:
                 draw.line([(ex - 9, ey), (ex + 9, ey)], fill=(30, 27, 36), width=3)
             else:
                 draw.ellipse([ex - 10, ey - 11, ex + 10, ey + 11], fill=(255, 255, 255))
-                draw.ellipse([ex - 7, ey - 7, ex + 7, ey + 7], fill=(30, 27, 36))
-                draw.ellipse([ex - 4, ey - 5, ex - 1, ey - 2], fill=(255, 255, 255))
+                py = ey + (2 if emo == "sad" else 0)
+                draw.ellipse([ex - 7, py - 7, ex + 7, py + 7], fill=(30, 27, 36))
+                draw.ellipse([ex - 4, py - 5, ex - 1, py - 2], fill=(255, 255, 255))
+                if emo == "sad":
+                    draw.ellipse([ex + side * 2, ey + 7, ex + side * 2 + 5, ey + 11], fill=(56, 189, 248))
 
         # Lip-synced mouth
         my = cy + 18
         if mouth_open > 0.08:
-            mh = int(4 + mouth_open * 16)
-            mw = int(10 + mouth_open * 6)
+            mh = int(4 + mouth_open * (11 if emo == "sad" else 16))
+            mw = int((8 if emo == "sad" else 10) + mouth_open * 6)
             draw.ellipse([cx - mw, my - mh // 2, cx + mw, my + mh // 2], fill=(159, 18, 57))
             draw.ellipse([cx - mw // 2, my, cx + mw // 2, my + mh // 2], fill=(251, 113, 133))
+        elif emo == "sad":
+            draw.arc([cx - 10, my + 1, cx + 10, my + 17], 200, 340, fill=(159, 18, 57), width=3)
+        elif emo == "laughing":
+            draw.pieslice([cx - 13, my - 10, cx + 13, my + 12], 0, 180, fill=(159, 18, 57))
+            draw.rectangle([cx - 9, my - 1, cx + 9, my + 2], fill=(255, 255, 255))
+        elif emo == "surprised":
+            draw.ellipse([cx - 6, my - 8, cx + 6, my + 8], fill=(190, 18, 60))
         else:
             draw.arc([cx - 11, my - 10, cx + 11, my + 8], 20, 160, fill=(190, 18, 60), width=3)
 
         # Chin brooch
         draw.ellipse([cx - 4, cy + 47, cx + 4, cy + 55], fill=(255, 255, 255))
 
-    # Top-left Wi-Fi HUD icon
+    # Top-left cyan Wi-Fi HUD icon (matching the video!)
     if show_wifi:
-        ink = (255, 255, 255) if bg == BG_MAP["slate"] else (30, 41, 59)
+        ink = (56, 189, 248) if bg != BG_MAP["sky"] else (14, 165, 233)
         wx, wy = 24, 28
         draw.ellipse([wx - 2, wy - 2, wx + 2, wy + 2], fill=ink)
         for rad in (6, 11, 16):
@@ -192,15 +238,23 @@ class AvTalkAvatarStreamer:
             "showWifiHud": True,
         }
         self.speaking: bool = False
+        self.emotion: str = "idle"
         self._running: bool = False
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task] = []
 
     def update_config(self, cfg: dict[str, Any]) -> None:
         self.config.update(cfg)
+        if "emotion" in cfg and cfg["emotion"]:
+            self.emotion = str(cfg["emotion"])
 
-    def set_speaking(self, is_speaking: bool) -> None:
+    def set_emotion(self, emotion: str) -> None:
+        self.emotion = str(emotion or "idle")
+
+    def set_speaking(self, is_speaking: bool, emotion: str | None = None) -> None:
         self.speaking = is_speaking
+        if emotion is not None:
+            self.emotion = emotion
 
     async def start(self) -> None:
         if self._running:
@@ -261,6 +315,7 @@ class AvTalkAvatarStreamer:
                 t_sec,
                 self.config,
                 self.speaking,
+                self.emotion,
             )
             try:
                 self._proc.stdin.write(raw)
