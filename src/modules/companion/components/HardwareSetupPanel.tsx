@@ -168,40 +168,58 @@ export function HardwareSetupPanel({
         setTogglingAvtalk(true);
         const base = form.bridgeUrl.replace(/\/$/, "");
         try {
-            const endpoint = avtalkRunning ? "/avtalk/stop" : "/avtalk/start";
+            const isLinuxFb = form.protocol === "fh8616_rtsp";
+            const endpoint = isLinuxFb
+                ? avtalkRunning
+                    ? "/lcd/stop"
+                    : "/lcd/start"
+                : avtalkRunning
+                  ? "/avtalk/stop"
+                  : "/avtalk/start";
+            const payload = isLinuxFb
+                ? {
+                      host: form.hostIp,
+                      fps: Math.min(12, Math.max(4, form.screenFps || 8)),
+                  }
+                : {
+                      host: form.hostIp,
+                      port: form.dvripPort,
+                      username: form.username,
+                      password: form.password,
+                      width: form.screenWidth,
+                      height: form.screenHeight,
+                      fps: form.screenFps,
+                  };
             const res = await fetch(`${base}${endpoint}`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    host: form.hostIp,
-                    port: form.dvripPort,
-                    username: form.username,
-                    password: form.password,
-                    width: form.screenWidth,
-                    height: form.screenHeight,
-                    fps: form.screenFps,
-                }),
+                body: JSON.stringify(payload),
             });
             const data = (await res.json()) as {
                 ok?: boolean;
                 avtalk_active?: boolean;
+                lcd_active?: boolean;
                 detail?: string;
             };
             if (!res.ok) {
-                throw new Error(data.detail || "AVTalk request failed");
+                throw new Error(data.detail || "LCD stream request failed");
             }
-            const nextState = Boolean(data.avtalk_active);
+            const nextState = Boolean(
+                isLinuxFb ? data.lcd_active : data.avtalk_active,
+            );
             setAvtalkRunning(nextState);
             toast.success(
                 nextState
-                    ? "AVTalk live! Streaming 240×320 H.265 avatar to iCSee screen"
-                    : "AVTalk stream stopped",
+                    ? isLinuxFb
+                        ? "Linux /dev/fb0 LCD live! Streaming animated avatar over SSH"
+                        : "AVTalk live! Streaming 240×320 H.265 avatar to iCSee screen"
+                    : "Camera LCD stream stopped",
             );
         } catch (err) {
             toast.error(
                 err instanceof Error
                     ? err.message
-                    : "Could not start AVTalk — check Mac bridge & camera IP",
+                    : "Could not start camera LCD stream — check Mac bridge & SSH key / camera IP",
             );
         } finally {
             setTogglingAvtalk(false);
@@ -340,8 +358,12 @@ streams:
                                 <MonitorPlay className="mr-1.5 h-3.5 w-3.5" />
                             )}
                             {avtalkRunning
-                                ? "Stop AVTalk LCD"
-                                : "Stream Avatar to iCSee LCD"}
+                                ? form.protocol === "fh8616_rtsp"
+                                    ? "Stop Linux /dev/fb0 LCD"
+                                    : "Stop AVTalk LCD"
+                                : form.protocol === "fh8616_rtsp"
+                                  ? "Stream Avatar to Linux LCD (/dev/fb0)"
+                                  : "Stream Avatar to iCSee LCD"}
                         </Button>
                         <Button
                             type="submit"

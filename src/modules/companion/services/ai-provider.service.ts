@@ -31,37 +31,77 @@ function stripDataUrlPrefix(dataUrl: string): {
     return { mimeType: "image/jpeg", data: dataUrl };
 }
 
-function inferEmotionFromReply(text: string): CompanionEmotionState {
-    const lower = text.toLowerCase();
+function extractEmotionAndCleanReply(
+    rawReply: string,
+    userMessage = "",
+): { reply: string; emotion: CompanionEmotionState } {
+    let reply = rawReply.trim();
+    let explicitEmotion: CompanionEmotionState | null = null;
+    const tagMatch = reply.match(
+        /\[(?:EMOTION|EXPRESSION)\s*:\s*(idle|listening|thinking|speaking|happy|laughing|sad|surprised|sleepy)\]/i,
+    );
+    if (tagMatch) {
+        explicitEmotion = tagMatch[1].toLowerCase() as CompanionEmotionState;
+        reply = reply.replace(tagMatch[0], "").trim();
+    }
+
+    if (explicitEmotion) {
+        return { reply, emotion: explicitEmotion };
+    }
+
+    const combined = `${userMessage} ${reply}`.toLowerCase();
     if (
-        lower.includes("haha") ||
-        lower.includes("senang") ||
-        lower.includes("keren") ||
-        lower.includes("great") ||
-        lower.includes("happy") ||
-        lower.includes("😊") ||
-        lower.includes("😄")
+        combined.includes("sedih") ||
+        combined.includes("menangis") ||
+        combined.includes("kecewa") ||
+        combined.includes("sad") ||
+        combined.includes("crying") ||
+        combined.includes("😢") ||
+        combined.includes("😭")
     ) {
-        return "happy";
+        return { reply, emotion: "sad" };
     }
     if (
-        lower.includes("wah") ||
-        lower.includes("wow") ||
-        lower.includes("serius") ||
-        lower.includes("surprising") ||
-        lower.includes("!")
+        combined.includes("tertawa") ||
+        combined.includes("ketawa") ||
+        combined.includes("haha") ||
+        combined.includes("wkwk") ||
+        combined.includes("hehe") ||
+        combined.includes("laugh") ||
+        combined.includes("😂") ||
+        combined.includes("😆")
     ) {
-        return "surprised";
+        return { reply, emotion: "laughing" };
     }
     if (
-        lower.includes("selamat malam") ||
-        lower.includes("tidur") ||
-        lower.includes("good night") ||
-        lower.includes("sleep")
+        combined.includes("senang") ||
+        combined.includes("keren") ||
+        combined.includes("great") ||
+        combined.includes("happy") ||
+        combined.includes("😊") ||
+        combined.includes("😄")
     ) {
-        return "sleepy";
+        return { reply, emotion: "happy" };
     }
-    return "speaking";
+    if (
+        combined.includes("kaget") ||
+        combined.includes("wah") ||
+        combined.includes("wow") ||
+        combined.includes("serius") ||
+        combined.includes("surpris")
+    ) {
+        return { reply, emotion: "surprised" };
+    }
+    if (
+        combined.includes("selamat malam") ||
+        combined.includes("tidur") ||
+        combined.includes("ngantuk") ||
+        combined.includes("good night") ||
+        combined.includes("sleep")
+    ) {
+        return { reply, emotion: "sleepy" };
+    }
+    return { reply, emotion: "speaking" };
 }
 
 function buildDemoReply(
@@ -402,28 +442,29 @@ export async function generateCompanionReply(params: {
     const providerLabel = `${provider.name} (${provider.model})`;
 
     if (preset.requiresApiKey && !provider.apiKey?.trim()) {
-        const demoReply = buildDemoReply(
+        const rawDemo = buildDemoReply(
             message,
             Boolean(imageBase64),
             provider.language || "id-ID",
             provider.name,
         );
+        const parsedDemo = extractEmotionAndCleanReply(rawDemo, message);
         return {
-            reply: demoReply,
-            emotion: inferEmotionFromReply(demoReply),
+            reply: parsedDemo.reply,
+            emotion: parsedDemo.emotion,
             latencyMs: Date.now() - started,
             providerLabel,
             isDemo: true,
         };
     }
 
-    let reply: string;
+    let rawReply: string;
     if (provider.providerType === "gemini") {
-        reply = await callGemini(provider, message, history, imageBase64);
+        rawReply = await callGemini(provider, message, history, imageBase64);
     } else if (provider.providerType === "anthropic") {
-        reply = await callAnthropic(provider, message, history, imageBase64);
+        rawReply = await callAnthropic(provider, message, history, imageBase64);
     } else {
-        reply = await callOpenAiCompatible(
+        rawReply = await callOpenAiCompatible(
             provider,
             message,
             history,
@@ -431,11 +472,12 @@ export async function generateCompanionReply(params: {
         );
     }
 
+    const { reply, emotion } = extractEmotionAndCleanReply(rawReply, message);
     const tts = wantTts ? await tryOpenAiTts(provider, reply) : null;
 
     return {
         reply,
-        emotion: inferEmotionFromReply(reply),
+        emotion,
         latencyMs: Date.now() - started,
         providerLabel,
         isDemo: false,

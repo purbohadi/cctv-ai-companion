@@ -288,20 +288,26 @@ export function CompanionDashboard({
             options?: {
                 audioBase64?: string;
                 audioMimeType?: string;
+                activeEmotion?: CompanionEmotionState;
                 nextEmotion?: CompanionEmotionState;
             },
         ) => {
             stopSpeaking();
             setCaption(text);
-            setEmotion("speaking");
+            const liveEmotion: CompanionEmotionState =
+                options?.activeEmotion && options.activeEmotion !== "idle"
+                    ? options.activeEmotion
+                    : "speaking";
+            setEmotion(liveEmotion);
 
-            // Also push TTS / animation text to local Mac bridge if connected
+            // Also push TTS / animation text + expression to local Mac bridge if connected
             if (bridgeConnected && activeDevice?.bridgeUrl) {
                 fetch(`${activeDevice.bridgeUrl.replace(/\/$/, "")}/speak`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         text,
+                        emotion: liveEmotion,
                         avatar: avatarConfig,
                         language: activeProvider?.language || "id-ID",
                     }),
@@ -502,13 +508,23 @@ export function CompanionDashboard({
                     setLogs((prev) => [...data.logs!, ...prev].slice(0, 80));
                 }
 
+                const expressiveStates: CompanionEmotionState[] = [
+                    "happy",
+                    "laughing",
+                    "sad",
+                    "surprised",
+                    "sleepy",
+                ];
+                const nextEmo =
+                    data.emotion && expressiveStates.includes(data.emotion)
+                        ? data.emotion
+                        : "idle";
+
                 speakWithLipSync(data.reply, {
                     audioBase64: data.audioBase64,
                     audioMimeType: data.audioMimeType,
-                    nextEmotion:
-                        data.emotion === "happy" || data.emotion === "surprised"
-                            ? data.emotion
-                            : "idle",
+                    activeEmotion: data.emotion,
+                    nextEmotion: nextEmo,
                 });
             } catch (err) {
                 setEmotion("idle");
@@ -1215,6 +1231,25 @@ export function CompanionDashboard({
                                     setCaption(
                                         `Previewing: ${nextState.toUpperCase()}`,
                                     );
+                                    if (
+                                        bridgeConnected &&
+                                        activeDevice?.bridgeUrl
+                                    ) {
+                                        fetch(
+                                            `${activeDevice.bridgeUrl.replace(/\/$/, "")}/avatar`,
+                                            {
+                                                method: "POST",
+                                                headers: {
+                                                    "Content-Type":
+                                                        "application/json",
+                                                },
+                                                body: JSON.stringify({
+                                                    ...avatarConfig,
+                                                    emotion: nextState,
+                                                }),
+                                            },
+                                        ).catch(() => {});
+                                    }
                                 }}
                                 onSpeakSample={(phrase) =>
                                     speakWithLipSync(phrase, {
