@@ -198,6 +198,60 @@ export function CompanionDashboard({
         };
     }, []);
 
+    const [checkingBridge, setCheckingBridge] = useState(false);
+
+    const checkBridgeHealth = useCallback(
+        async (silent = true) => {
+            const bridgeUrl = activeDevice?.bridgeUrl?.trim();
+            if (!bridgeUrl) {
+                setBridgeConnected(false);
+                return false;
+            }
+            if (!silent) setCheckingBridge(true);
+            try {
+                const res = await fetch(
+                    `${bridgeUrl.replace(/\/$/, "")}/health`,
+                    { signal: AbortSignal.timeout(3000) },
+                );
+                const ok = res.ok;
+                setBridgeConnected(ok);
+                if (!silent) {
+                    if (ok) {
+                        toast.success("Connected to local Mac bridge!");
+                    } else {
+                        toast.error(`Mac bridge returned HTTP ${res.status}`);
+                    }
+                }
+                return ok;
+            } catch {
+                setBridgeConnected(false);
+                if (!silent) {
+                    toast.error(
+                        `Cannot reach ${bridgeUrl}. Start ./mac-setup.sh on your Mac and allow local network access.`,
+                    );
+                }
+                return false;
+            } finally {
+                if (!silent) setCheckingBridge(false);
+            }
+        },
+        [activeDevice?.bridgeUrl],
+    );
+
+    useEffect(() => {
+        void checkBridgeHealth(true);
+    }, [checkBridgeHealth]);
+
+    useEffect(() => {
+        if (visionSource !== "cctv") return;
+        void checkBridgeHealth(true);
+        if (bridgeConnected) return;
+        const timer = window.setInterval(() => {
+            void checkBridgeHealth(true);
+        }, 5000);
+        return () => window.clearInterval(timer);
+    }, [visionSource, bridgeConnected, checkBridgeHealth]);
+
     const refreshData = useCallback(async () => {
         const res = await fetch("/api/companion/bootstrap");
         if (!res.ok) return;
@@ -862,7 +916,7 @@ export function CompanionDashboard({
                                                         : "text-slate-500"
                                                 }`}
                                             >
-                                                iCSee CCTV
+                                                Live CCTV
                                             </button>
                                         </div>
                                     </div>
@@ -907,20 +961,47 @@ export function CompanionDashboard({
                                                         className="h-full w-full object-cover"
                                                     />
                                                 ) : (
-                                                    <div className="space-y-1.5">
+                                                    <div className="space-y-2">
                                                         <p className="text-xs font-medium text-white">
-                                                            iCSee Stream Standby
+                                                            CCTV Stream Standby
                                                         </p>
                                                         <p className="text-[11px] text-slate-400">
-                                                            Start{" "}
-                                                            <code>go2rtc</code>{" "}
-                                                            &amp; the Mac bridge
-                                                            in the{" "}
+                                                            Run{" "}
+                                                            <code>
+                                                                ./mac-setup.sh
+                                                            </code>{" "}
+                                                            on your Mac (
+                                                            <code>
+                                                                {activeDevice?.bridgeUrl ||
+                                                                    "http://localhost:8765"}
+                                                            </code>
+                                                            ) or configure in{" "}
                                                             <strong>
-                                                                iCSee &amp; Mac
-                                                            </strong>{" "}
-                                                            tab.
+                                                                Camera &amp; Mac
+                                                            </strong>
+                                                            .
                                                         </p>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            disabled={
+                                                                checkingBridge
+                                                            }
+                                                            onClick={() =>
+                                                                void checkBridgeHealth(
+                                                                    false,
+                                                                )
+                                                            }
+                                                            className="h-7 text-xs"
+                                                        >
+                                                            {checkingBridge ? (
+                                                                <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                                                            ) : (
+                                                                <Radio className="mr-1.5 h-3 w-3" />
+                                                            )}
+                                                            Connect Mac Bridge
+                                                        </Button>
                                                     </div>
                                                 )}
                                             </div>

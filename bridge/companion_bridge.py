@@ -84,6 +84,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def add_private_network_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+    return response
+
 active_avatar: dict[str, Any] = {
     "preset": "hijab_companion",
     "accentColor": "#f472b6",
