@@ -13,6 +13,7 @@ export const AI_PROVIDER_TYPES = [
 export type AiProviderType = (typeof AI_PROVIDER_TYPES)[number];
 
 export const CAMERA_PROTOCOLS = [
+    "fh8616_rtsp",
     "dvrip_avtalk",
     "go2rtc_webrtc",
     "rtsp_onvif",

@@ -1,5 +1,4 @@
 # go2rtc configuration — ready-to-use GitHub project (https://github.com/AlexxIT/go2rtc)
-# Configured natively for iCSee / Xiongmai DVRIP cameras (TCP port 34567)
 api:
   listen: ":1984"
   origin: "*"
@@ -8,8 +7,11 @@ rtsp:
   listen: ":8555"
 
 streams:
+  # Fullhan FH8616 (verified 1280x720 H.264 + 8kHz pcm_alaw audio on port 8554)
+  fh8616_companion:
+    - rtsp://admin:admin123456@172.20.10.3:8554/profile0
+
+  # Optional iCSee / Xiongmai DVRIP stream + two-way audio backchannel
   icsee_companion:
     - dvrip://admin:@192.168.1.100:34567
     - dvrip://admin:@192.168.1.100:34567?backchannel=1
-    # Fallback RTSP if needed:
-    # - rtsp://admin:@192.168.1.100:554/user=admin&password=&channel=1&stream=0.sdp?

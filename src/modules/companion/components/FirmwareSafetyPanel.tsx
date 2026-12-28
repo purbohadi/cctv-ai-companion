@@ -35,6 +35,7 @@ interface FirmwareSafetyPanelProps {
     username?: string;
     password?: string;
     dvripPort?: number;
+    rtspPort?: number;
 }
 
 export function FirmwareSafetyPanel({
@@ -43,6 +44,7 @@ export function FirmwareSafetyPanel({
     username = "admin",
     password = "",
     dvripPort = 34567,
+    rtspPort = 8554,
 }: FirmwareSafetyPanelProps) {
     const [sdVolume, setSdVolume] = useState("/Volumes/NO_NAME");
     const [backups, setBackups] = useState<FirmwareBackupRecord[]>([]);
@@ -63,7 +65,7 @@ export function FirmwareSafetyPanel({
             };
             setBackups(data.backups || []);
             toast.success(
-                `Loaded ${data.backups?.length ?? 0} verified iCSee stock backup(s)`,
+                `Loaded ${data.backups?.length ?? 0} verified stock camera backup(s)`,
             );
         } catch {
             toast.error(
@@ -84,6 +86,7 @@ export function FirmwareSafetyPanel({
                 body: JSON.stringify({
                     camera_ip: cameraIp,
                     dvrip_port: dvripPort,
+                    rtsp_port: rtspPort,
                     camera_user: username,
                     camera_pass: password,
                     sd_volume: sdVolume,
@@ -100,7 +103,7 @@ export function FirmwareSafetyPanel({
             }
             if (data.log) setConsoleLog(data.log);
             toast.success(
-                "Automated iCSee stock firmware backup completed & hashed!",
+                "Automated stock firmware backup completed & SHA-256 hashed!",
             );
             await fetchBackups();
         } catch (err) {
@@ -184,7 +187,7 @@ export function FirmwareSafetyPanel({
         }
     };
 
-    const backupCmd = `cd bridge && ./firmware_backup_restore.sh backup --ip ${cameraIp} --user ${username} --sd "${sdVolume}"`;
+    const backupCmd = `cd bridge && ./firmware_backup_restore.sh backup --ip ${cameraIp} --user ${username} --rtsp-port ${rtspPort} --sd "${sdVolume}"`;
     const restoreCmd = `cd bridge && ./firmware_backup_restore.sh restore ./backups/<BACKUP_ID> --ip ${cameraIp} --sd "${sdVolume}" --dry-run`;
 
     return (
@@ -194,7 +197,7 @@ export function FirmwareSafetyPanel({
                     <div className="flex items-center gap-2">
                         <ShieldCheck className="h-4.5 w-4.5 text-emerald-600" />
                         <h3 className="text-sm font-semibold text-slate-900">
-                            Automated Stock iCSee Firmware Backup &amp; Restore
+                            Automated Stock CCTV Firmware Backup &amp; Restore
                             Flow
                         </h3>
                         <Badge
@@ -205,12 +208,14 @@ export function FirmwareSafetyPanel({
                         </Badge>
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
-                        Queries your iCSee camera&apos;s live DVRIP{" "}
-                        <code>SystemInfo</code> (firmware version, SoC board ID,
-                        serial number over port <code>34567</code>), dumps{" "}
-                        <code>/proc/mtd</code> flash partitions when Telnet is
-                        open, signs every file with <strong>SHA-256</strong>,
-                        and supports verified 1-click stock rollback.
+                        Captures live camera profiles over{" "}
+                        <strong>Fullhan FH8616 RTSP</strong> (
+                        <code>:{rtspPort}</code>) or{" "}
+                        <strong>iCSee DVRIP</strong> (<code>:{dvripPort}</code>
+                        ), dumps <code>/proc/mtd</code> flash partitions when
+                        Telnet is authenticated, signs every file with{" "}
+                        <strong>SHA-256</strong>, and supports verified 1-click
+                        stock rollback.
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
